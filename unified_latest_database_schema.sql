@@ -1,21 +1,26 @@
 -- ==============================================================================
--- TABACO CITY TRD PORTAL - LATEST OFFICIAL CONSOLIDATED DATABASE SCHEMA (2026)
+-- TABACO CITY TRD PORTAL - COMPLETE OFFICIAL MASTER DATABASE SCHEMA (2026)
 -- Transportation Regulation Division (TRD) - City Government of Tabaco, Albay
--- Compatible with Admin Panel & Mobile Web (Enforcer Citation & Passenger Portal)
--- 
--- Run this complete script directly in your Supabase SQL Editor:
--- https://supabase.com/dashboard/project/ynyjkwcjjfswcfzwgumv/sql
+-- Fully Integrated & Synchronized for:
+--   1. Admin Management Portal (fms-admin / franchise_management_system_admin)
+--   2. Mobile Web Verifier (mobile-verifier / franchise_management_system_1)
+--
+-- Supabase Project URL: https://ynyjkwcjjfswcfzwgumv.supabase.co
+--
+-- How to apply:
+-- 1. Open your Supabase Dashboard: https://supabase.com/dashboard/project/ynyjkwcjjfswcfzwgumv/sql
+-- 2. Paste this entire script into a New Query and click "Run".
 -- ==============================================================================
 
--- Enable UUID extension
+-- Enable UUID & Crypto Extensions
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- ==============================================================================
--- 1. AUTHENTICATION & ACCESS CONTROL (ADMINS & TRAFFIC ENFORCERS)
+-- 1. AUTHENTICATION & ACCESS CONTROL
 -- ==============================================================================
 
--- 1.1 Dedicated Administrator Accounts Table (Admin Portal Sign-In & Multi-admin)
+-- 1.1 Administrator Accounts (Admin Portal Sign-In & Multi-admin System)
 CREATE TABLE IF NOT EXISTS public.admin_accounts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     admin_id VARCHAR(50) NOT NULL UNIQUE,
@@ -27,15 +32,17 @@ CREATE TABLE IF NOT EXISTS public.admin_accounts (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- Seed initial default TRD Administrators
+-- Seed initial TRD Administrators (Super Admin & Staff)
 INSERT INTO public.admin_accounts (admin_id, name, email, role, department, password)
 VALUES 
-    ('ADM-2026-001', 'TRD Chief Administrator', 'admin@franchise.gov.ph', 'Head Administrator', 'Transportation Regulation Division', 'admin'),
-    ('ADM-2026-002', 'Maria Santos', 'licensing@tabaco.gov.ph', 'Staff', 'Franchise & Permits Section', 'admin')
+    ('ADM-2026-001', 'Loren Bacelonia', 'lorenbacelonia@gmail.com', 'Super Admin', 'Transportation Regulation Division', '2005'),
+    ('ADM-2026-002', 'Maria Santos', 'licensing@tabaco.gov.ph', 'Staff', 'Franchise & Permits Section', 'admin'),
+    ('admin', 'TRD Chief Administrator', 'admin@franchise.gov.ph', 'Super Admin', 'Transportation Regulation Division', 'admin')
 ON CONFLICT (admin_id) DO UPDATE 
 SET password = EXCLUDED.password,
     name = EXCLUDED.name,
-    email = EXCLUDED.email;
+    email = EXCLUDED.email,
+    role = EXCLUDED.role;
 
 -- 1.2 Mobile Web Traffic Enforcers Account Table (Exclusively Issued by Admin)
 CREATE TABLE IF NOT EXISTS public.account_enforcer_mobile (
@@ -52,7 +59,7 @@ ALTER TABLE IF EXISTS public.account_enforcer_mobile
     ADD COLUMN IF NOT EXISTS email VARCHAR(150),
     ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE;
 
--- Seed and upsert all official Traffic Enforcer Accounts
+-- Seed and upsert official Traffic Enforcer Accounts
 INSERT INTO public.account_enforcer_mobile (username, fullname, email, email_verified, password)
 VALUES
     ('ENF-2026-001', 'Officer Jaime Ramos [jaime.ramos@gmail.com] (Poblacion District) {0917-111-2233}', 'jaime.ramos@gmail.com', true, 'enforcer123'),
@@ -61,8 +68,7 @@ VALUES
     ('ENF-2026-101', 'Officer Roberto Gomez [roberto.gomez@tabaco.gov.ph] (Poblacion / Centro District) {09171234567}', 'roberto.gomez@tabaco.gov.ph', true, 'enforcer123'),
     ('ENF-2026-102', 'Officer Manuel Reyes [manuel.reyes@tabaco.gov.ph] (Tabaco Port & Ferry Terminal) {09289876543}', 'manuel.reyes@tabaco.gov.ph', true, 'enforcer123'),
     ('enforcer', 'Officer Juan Dela Cruz [enforcer@trd.tabacocity.gov.ph] (HQ Special Operations)', 'enforcer@trd.tabacocity.gov.ph', true, 'enforcer123'),
-    ('andrie', 'Andrie Barasona [andrie@trd.tabacocity.gov.ph] (Mobile Patrol Division)', 'andrie@trd.tabacocity.gov.ph', true, 'andrie123'),
-    ('admin', 'TRD Admin Officer [admin@trd.tabacocity.gov.ph] (Enforcement Operations Bureau)', 'admin@trd.tabacocity.gov.ph', true, 'admin123')
+    ('andrie', 'Andrie Barasona [andrie@trd.tabacocity.gov.ph] (Mobile Patrol Division)', 'andrie@trd.tabacocity.gov.ph', true, 'andrie123')
 ON CONFLICT (username) DO UPDATE 
 SET fullname = EXCLUDED.fullname,
     email = EXCLUDED.email,
@@ -86,11 +92,8 @@ ALTER TABLE IF EXISTS public.account_passenger_mobile
     ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE;
 
 -- Fast index lookups for mobile authentication
-CREATE INDEX IF NOT EXISTS idx_account_enforcer_email 
-  ON public.account_enforcer_mobile (LOWER(email));
-
-CREATE INDEX IF NOT EXISTS idx_account_passenger_email 
-  ON public.account_passenger_mobile (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_account_enforcer_email ON public.account_enforcer_mobile (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_account_passenger_email ON public.account_passenger_mobile (LOWER(email));
 
 -- ==============================================================================
 -- 2. MASTER FRANCHISE RECORDS (TRICYCLE & PEDICAB)
@@ -133,7 +136,7 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_tricycle_admin (
     operator_address TEXT NOT NULL,
     residential_address TEXT NOT NULL,
 
-    -- Driver Details
+    -- Driver Details & Dedicated Photo
     driver_last_name VARCHAR(100),
     driver_first_name VARCHAR(100),
     driver_middle_name VARCHAR(100),
@@ -142,6 +145,7 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_tricycle_admin (
     driver_address TEXT,
     driver_license_no VARCHAR(50),
     license_expiry DATE,
+    driver_photo TEXT, -- Dedicated Base64 or Storage URL for instant photo sync
 
     -- Franchise, Route & Status
     registration_date DATE DEFAULT CURRENT_DATE,
@@ -164,8 +168,9 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_tricycle_admin (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- Ensure all columns exist for existing tables
+-- Ensure all columns exist on existing table
 ALTER TABLE public.franchise_records_tricycle_admin 
+    ADD COLUMN IF NOT EXISTS driver_photo TEXT,
     ADD COLUMN IF NOT EXISTS owner_last_name VARCHAR(100),
     ADD COLUMN IF NOT EXISTS owner_first_name VARCHAR(100),
     ADD COLUMN IF NOT EXISTS owner_middle_name VARCHAR(100),
@@ -223,7 +228,7 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_pedicab_admin (
     operator_address TEXT NOT NULL,
     residential_address TEXT NOT NULL,
 
-    -- Driver Details
+    -- Driver Details & Dedicated Photo
     driver_last_name VARCHAR(100),
     driver_first_name VARCHAR(100),
     driver_middle_name VARCHAR(100),
@@ -232,6 +237,7 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_pedicab_admin (
     driver_address TEXT,
     driver_license_no VARCHAR(50),
     license_expiry DATE,
+    driver_photo TEXT, -- Dedicated Base64 or Storage URL for instant photo sync
 
     -- Franchise, Route & Status
     registration_date DATE DEFAULT CURRENT_DATE,
@@ -254,8 +260,9 @@ CREATE TABLE IF NOT EXISTS public.franchise_records_pedicab_admin (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- Ensure all columns exist for existing pedicab table
+-- Ensure all columns exist on existing pedicab table
 ALTER TABLE public.franchise_records_pedicab_admin 
+    ADD COLUMN IF NOT EXISTS driver_photo TEXT,
     ADD COLUMN IF NOT EXISTS owner_last_name VARCHAR(100),
     ADD COLUMN IF NOT EXISTS owner_first_name VARCHAR(100),
     ADD COLUMN IF NOT EXISTS owner_middle_name VARCHAR(100),
@@ -276,11 +283,35 @@ ALTER TABLE public.franchise_records_pedicab_admin
     ADD COLUMN IF NOT EXISTS email VARCHAR(150),
     ADD COLUMN IF NOT EXISTS driver_contact VARCHAR(30);
 
+-- Indexes for ultra-fast lookup by mobile scanner
+CREATE INDEX IF NOT EXISTS idx_records_tricycle_plate ON public.franchise_records_tricycle_admin (city_plate_number);
+CREATE INDEX IF NOT EXISTS idx_records_tricycle_mtop ON public.franchise_records_tricycle_admin (mtop_number);
+CREATE INDEX IF NOT EXISTS idx_records_pedicab_plate ON public.franchise_records_pedicab_admin (city_plate_number);
+CREATE INDEX IF NOT EXISTS idx_records_pedicab_mtop ON public.franchise_records_pedicab_admin (mtop_number);
+
 -- ==============================================================================
--- 3. PERMANENT SYSTEM QR CODES (MOBILE SCAN VERIFICATION)
+-- 3. DEDICATED DRIVER PHOTOS TABLE (HIGH-SPEED SCANNER LOOKUP)
 -- ==============================================================================
 
--- 3.1 Tricycle System QR Codes
+CREATE TABLE IF NOT EXISTS public.driver_photos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    city_plate_number TEXT NOT NULL,
+    mtop_number TEXT,
+    driver_name TEXT,
+    vehicle_category TEXT DEFAULT 'Tricycle',
+    driver_photo TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_photos_plate ON public.driver_photos(city_plate_number);
+CREATE INDEX IF NOT EXISTS idx_driver_photos_mtop ON public.driver_photos(mtop_number);
+
+-- ==============================================================================
+-- 4. PERMANENT SYSTEM QR CODES (MOBILE SCAN VERIFICATION)
+-- ==============================================================================
+
+-- 4.1 Tricycle System QR Codes
 CREATE TABLE IF NOT EXISTS public.system_qr_codes_tricycle_admin (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     franchise_id VARCHAR(100),
@@ -288,13 +319,17 @@ CREATE TABLE IF NOT EXISTS public.system_qr_codes_tricycle_admin (
     mtop_number VARCHAR(50) NOT NULL,
     driver_name VARCHAR(150) NOT NULL,
     driver_license_no VARCHAR(50),
+    driver_photo TEXT,
     qr_payload TEXT NOT NULL,
     qr_code_image_url TEXT,
     is_locked BOOLEAN DEFAULT TRUE,
     generated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 3.2 Pedicab System QR Codes
+ALTER TABLE IF EXISTS public.system_qr_codes_tricycle_admin
+    ADD COLUMN IF NOT EXISTS driver_photo TEXT;
+
+-- 4.2 Pedicab System QR Codes
 CREATE TABLE IF NOT EXISTS public.system_qr_codes_pedicab_admin (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     franchise_id VARCHAR(100),
@@ -302,17 +337,55 @@ CREATE TABLE IF NOT EXISTS public.system_qr_codes_pedicab_admin (
     mtop_number VARCHAR(50) NOT NULL,
     driver_name VARCHAR(150) NOT NULL,
     driver_license_no VARCHAR(50),
+    driver_photo TEXT,
     qr_payload TEXT NOT NULL,
     qr_code_image_url TEXT,
     is_locked BOOLEAN DEFAULT TRUE,
     generated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
+ALTER TABLE IF EXISTS public.system_qr_codes_pedicab_admin
+    ADD COLUMN IF NOT EXISTS driver_photo TEXT;
+
 -- ==============================================================================
--- 4. TRAFFIC VIOLATIONS & CITATIONS (ENFORCER & CITIZEN REPORTS)
+-- 5. FRANCHISE RENEWALS HISTORY & OR PAYMENTS
 -- ==============================================================================
 
--- 4.1 Tricycle Violations Table
+-- 5.1 Tricycle Renewals
+CREATE TABLE IF NOT EXISTS public.franchise_renewals_tricycle_admin (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    mtop_number VARCHAR(50) NOT NULL,
+    city_plate_number VARCHAR(50) NOT NULL,
+    operator_name VARCHAR(150) NOT NULL,
+    driver_name VARCHAR(150) NOT NULL,
+    previous_expiry DATE,
+    new_expiry DATE NOT NULL,
+    amount_paid DECIMAL(10,2) DEFAULT 450.00,
+    or_number VARCHAR(50),
+    renewal_date DATE DEFAULT CURRENT_DATE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
+);
+
+-- 5.2 Pedicab Renewals
+CREATE TABLE IF NOT EXISTS public.franchise_renewals_pedicab_admin (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    mtop_number VARCHAR(50) NOT NULL,
+    city_plate_number VARCHAR(50) NOT NULL,
+    operator_name VARCHAR(150) NOT NULL,
+    driver_name VARCHAR(150) NOT NULL,
+    previous_expiry DATE,
+    new_expiry DATE NOT NULL,
+    amount_paid DECIMAL(10,2) DEFAULT 250.00,
+    or_number VARCHAR(50),
+    renewal_date DATE DEFAULT CURRENT_DATE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
+);
+
+-- ==============================================================================
+-- 6. TRAFFIC VIOLATIONS & CITATIONS (ENFORCER & CITIZEN REPORTS)
+-- ==============================================================================
+
+-- 6.1 Tricycle Violations Table
 CREATE TABLE IF NOT EXISTS public.violations_tricycle_admin (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     city_plate_number VARCHAR(50) NOT NULL,
@@ -337,7 +410,7 @@ CREATE TABLE IF NOT EXISTS public.violations_tricycle_admin (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 4.2 Pedicab Violations Table
+-- 6.2 Pedicab Violations Table
 CREATE TABLE IF NOT EXISTS public.violations_pedicab_admin (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     city_plate_number VARCHAR(50) NOT NULL,
@@ -362,7 +435,7 @@ CREATE TABLE IF NOT EXISTS public.violations_pedicab_admin (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 4.3 General Violations Fallback View / Table (Used by Mobile Portal)
+-- 6.3 General Violations Fallback View / Table (Used by Mobile Portal)
 CREATE TABLE IF NOT EXISTS public.violations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     city_plate_number VARCHAR(50) NOT NULL,
@@ -386,7 +459,7 @@ CREATE TABLE IF NOT EXISTS public.violations (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 4.4 Dedicated Enforcer Citations Table (Mobile Web Enforcer Citations)
+-- 6.4 Dedicated Enforcer Citations Table (Mobile Web Enforcer Citations)
 CREATE TABLE IF NOT EXISTS public.enforcer_violations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     citation_no VARCHAR(100),
@@ -406,7 +479,7 @@ CREATE TABLE IF NOT EXISTS public.enforcer_violations (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 4.5 Ensure Evidence Image & Filename Columns Exist on All Violations Tables
+-- Ensure Evidence Image Columns Exist on All Violations Tables
 ALTER TABLE IF EXISTS public.violations_tricycle_admin ADD COLUMN IF NOT EXISTS evidence_image TEXT;
 ALTER TABLE IF EXISTS public.violations_tricycle_admin ADD COLUMN IF NOT EXISTS evidence_filename VARCHAR(255);
 ALTER TABLE IF EXISTS public.violations_pedicab_admin ADD COLUMN IF NOT EXISTS evidence_image TEXT;
@@ -417,10 +490,10 @@ ALTER TABLE IF EXISTS public.enforcer_violations ADD COLUMN IF NOT EXISTS eviden
 ALTER TABLE IF EXISTS public.enforcer_violations ADD COLUMN IF NOT EXISTS evidence_filename VARCHAR(255);
 
 -- ==============================================================================
--- 5. PASSENGER COMPLAINTS, LIVE CHAT & DISPUTES
+-- 7. PASSENGER COMPLAINTS & REAL-TIME DISCUSSION
 -- ==============================================================================
 
--- 5.1 Passenger Complaints Master Table
+-- 7.1 Passenger Complaints Master Table
 CREATE TABLE IF NOT EXISTS public.passenger_complaints (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tracking_number VARCHAR(50) UNIQUE,
@@ -446,7 +519,7 @@ CREATE TABLE IF NOT EXISTS public.passenger_complaints (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 5.2 Complaint Messages (Admin & Citizen Real-Time Conversation Log)
+-- 7.2 Complaint Messages (Admin & Citizen Real-Time Conversation Log)
 CREATE TABLE IF NOT EXISTS public.complaint_messages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     complaint_id VARCHAR(100) NOT NULL,
@@ -463,7 +536,7 @@ CREATE INDEX IF NOT EXISTS idx_complaint_messages_complaint
     ON public.complaint_messages (complaint_id, created_at ASC);
 
 -- ==============================================================================
--- 6. MOBILE PUSH NOTIFICATIONS (CROSS-PORTAL SYNC)
+-- 8. MOBILE PUSH NOTIFICATIONS (CROSS-PORTAL SYNC)
 -- ==============================================================================
 
 CREATE TABLE IF NOT EXISTS public.mobile_notifications (
@@ -486,10 +559,10 @@ CREATE INDEX IF NOT EXISTS idx_mobile_notifications_record
     ON public.mobile_notifications (record_id, record_type);
 
 -- ==============================================================================
--- 7. PENDING REVIEWS, AUDIT LOGS & NAME CHANGE HISTORY
+-- 9. PENDING REVIEWS, AUDIT LOGS & HISTORY
 -- ==============================================================================
 
--- 7.1 Pending Reviews Queue (For Flagged Units)
+-- 9.1 Pending Reviews Queue (For Flagged Units)
 CREATE TABLE IF NOT EXISTS public.pending_reviews (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     city_plate_number VARCHAR(50) NOT NULL,
@@ -503,11 +576,11 @@ CREATE TABLE IF NOT EXISTS public.pending_reviews (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 7.2 Permanent Deletion Security Audit Logs Table
+-- 9.2 Permanent Deletion Security Audit Logs Table
 CREATE TABLE IF NOT EXISTS public.deletion_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     record_id VARCHAR(100) NOT NULL,
-    record_type VARCHAR(50) NOT NULL, -- 'Franchise Record', 'Violation', 'Complaint'
+    record_type VARCHAR(50) NOT NULL,
     item_name VARCHAR(150),
     mtop_number VARCHAR(50),
     reason TEXT,
@@ -515,7 +588,7 @@ CREATE TABLE IF NOT EXISTS public.deletion_logs (
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 7.3 Driver / Operator Name Change Audit Trail Table
+-- 9.3 Driver / Operator Name Change Audit Trail Table
 CREATE TABLE IF NOT EXISTS public.name_change_history (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     franchise_id VARCHAR(100) NOT NULL,
@@ -528,7 +601,7 @@ CREATE TABLE IF NOT EXISTS public.name_change_history (
     changed_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
--- 7.4 Persistent Administrator Activity & Audit Logs Table
+-- 9.4 Administrator Activity & Audit Logs Table
 CREATE TABLE IF NOT EXISTS public.admin_activity_logs (
     id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
     admin_id VARCHAR(50) NOT NULL,
@@ -544,7 +617,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_activity_logs_created_at
     ON public.admin_activity_logs (created_at DESC);
 
 -- ==============================================================================
--- 8. ROW LEVEL SECURITY (RLS) & PUBLIC ACCESS PERMISSIONS
+-- 10. ROW LEVEL SECURITY (RLS) & PUBLIC ACCESS PERMISSIONS
 -- ==============================================================================
 -- Disable RLS on all operational tables to allow instant synchronization between
 -- the Admin Panel and the Vercel Mobile Web without blocking anonymous requests.
@@ -554,8 +627,11 @@ ALTER TABLE IF EXISTS public.account_enforcer_mobile DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.account_passenger_mobile DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.franchise_records_tricycle_admin DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.franchise_records_pedicab_admin DISABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.driver_photos DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.system_qr_codes_tricycle_admin DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.system_qr_codes_pedicab_admin DISABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.franchise_renewals_tricycle_admin DISABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.franchise_renewals_pedicab_admin DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.violations_tricycle_admin DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.violations_pedicab_admin DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.violations DISABLE ROW LEVEL SECURITY;
@@ -568,13 +644,13 @@ ALTER TABLE IF EXISTS public.deletion_logs DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.name_change_history DISABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.admin_activity_logs DISABLE ROW LEVEL SECURITY;
 
--- Grant broad schema permissions to standard Supabase roles
+-- Grant schema permissions to standard Supabase roles
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated, service_role;
 
 -- ==============================================================================
--- 9. REAL-TIME REPLICATION SUBSCRIPTIONS
+-- 11. REAL-TIME REPLICATION SUBSCRIPTIONS
 -- ==============================================================================
 -- Enables instant live WebSocket updates across Admin and Mobile Web
 
@@ -583,8 +659,11 @@ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE 
         public.franchise_records_tricycle_admin,
         public.franchise_records_pedicab_admin,
+        public.driver_photos,
         public.system_qr_codes_tricycle_admin,
         public.system_qr_codes_pedicab_admin,
+        public.franchise_renewals_tricycle_admin,
+        public.franchise_renewals_pedicab_admin,
         public.violations_tricycle_admin,
         public.violations_pedicab_admin,
         public.passenger_complaints,
@@ -598,10 +677,10 @@ EXCEPTION WHEN OTHERS THEN
 END $$;
 
 -- ==============================================================================
--- 10. INITIAL SEED DATA FOR TESTING & IMMEDIATE OPERATION
+-- 12. INITIAL SEED DATA FOR TESTING & IMMEDIATE OPERATION
 -- ==============================================================================
 
--- 10.1 Seed Tricycle Master Record
+-- 12.1 Seed Tricycle Master Record
 INSERT INTO public.franchise_records_tricycle_admin (
     id,
     application_no,
@@ -652,7 +731,7 @@ INSERT INTO public.franchise_records_tricycle_admin (
     true
 ) ON CONFLICT (city_plate_number) DO NOTHING;
 
--- 10.2 Seed Pedicab Master Record
+-- 12.2 Seed Pedicab Master Record
 INSERT INTO public.franchise_records_pedicab_admin (
     id,
     application_no,
@@ -704,17 +783,16 @@ INSERT INTO public.franchise_records_pedicab_admin (
 ) ON CONFLICT (city_plate_number) DO NOTHING;
 
 -- ==============================================================================
--- 11. SUPABASE STORAGE BUCKETS (EVIDENCE & CITATION ATTACHMENTS)
+-- 13. SUPABASE STORAGE BUCKETS (EVIDENCE & DRIVER PHOTOS)
 -- ==============================================================================
--- Ensures storage buckets exist and are publicly accessible for image uploads
 DO $$
 BEGIN
     INSERT INTO storage.buckets (id, name, public) 
     VALUES 
         ('complaint_evidence', 'complaint_evidence', true),
-        ('violations', 'violations', true)
+        ('violations', 'violations', true),
+        ('driver_photos', 'driver_photos', true)
     ON CONFLICT (id) DO UPDATE SET public = true;
 EXCEPTION WHEN OTHERS THEN
     NULL;
 END $$;
-
