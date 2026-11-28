@@ -1904,43 +1904,6 @@ function setupScannerView() {
       fileInput.value = '';
     });
   }
-
-  // Manual City Plate / MTOP Search (for damaged, missing, or smudged QR codes)
-  const toggleManualSearchBtn = document.getElementById('btn-toggle-manual-search');
-  const manualSearchBox = document.getElementById('manual-plate-search-box');
-  const manualPlateInput = document.getElementById('manual-plate-input');
-  const manualPlateSearchBtn = document.getElementById('btn-manual-plate-search');
-
-  if (toggleManualSearchBtn && manualSearchBox) {
-    toggleManualSearchBtn.addEventListener('click', () => {
-      manualSearchBox.classList.toggle('hidden');
-      if (!manualSearchBox.classList.contains('hidden') && manualPlateInput) {
-        manualPlateInput.focus();
-      }
-    });
-  }
-
-  const executeManualSearch = () => {
-    const val = (manualPlateInput?.value || '').trim();
-    if (!val) {
-      showToast('⚠️ Please enter a City Plate or MTOP number.');
-      return;
-    }
-    showToast(`🔍 Searching record for "${val}"...`);
-    handleScannedCode(val);
-  };
-
-  if (manualPlateSearchBtn) {
-    manualPlateSearchBtn.addEventListener('click', executeManualSearch);
-  }
-  if (manualPlateInput) {
-    manualPlateInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        executeManualSearch();
-      }
-    });
-  }
 }
 
 async function startCameraScanner() {
