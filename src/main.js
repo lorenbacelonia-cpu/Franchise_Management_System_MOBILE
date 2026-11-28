@@ -1904,6 +1904,43 @@ function setupScannerView() {
       fileInput.value = '';
     });
   }
+
+  // Manual City Plate / MTOP Search (for damaged, missing, or smudged QR codes)
+  const toggleManualSearchBtn = document.getElementById('btn-toggle-manual-search');
+  const manualSearchBox = document.getElementById('manual-plate-search-box');
+  const manualPlateInput = document.getElementById('manual-plate-input');
+  const manualPlateSearchBtn = document.getElementById('btn-manual-plate-search');
+
+  if (toggleManualSearchBtn && manualSearchBox) {
+    toggleManualSearchBtn.addEventListener('click', () => {
+      manualSearchBox.classList.toggle('hidden');
+      if (!manualSearchBox.classList.contains('hidden') && manualPlateInput) {
+        manualPlateInput.focus();
+      }
+    });
+  }
+
+  const executeManualSearch = () => {
+    const val = (manualPlateInput?.value || '').trim();
+    if (!val) {
+      showToast('⚠️ Please enter a City Plate or MTOP number.');
+      return;
+    }
+    showToast(`🔍 Searching record for "${val}"...`);
+    handleScannedCode(val);
+  };
+
+  if (manualPlateSearchBtn) {
+    manualPlateSearchBtn.addEventListener('click', executeManualSearch);
+  }
+  if (manualPlateInput) {
+    manualPlateInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeManualSearch();
+      }
+    });
+  }
 }
 
 async function startCameraScanner() {
@@ -3692,10 +3729,33 @@ function setupModals() {
       attachment: currentReportAttachment
     };
 
+    const submitBtn = document.getElementById('btn-report-submit');
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.style.opacity = '0.75';
+      submitBtn.style.cursor = 'not-allowed';
+      submitBtn.innerHTML = `
+        <span style="display:inline-flex; align-items:center; justify-content:center; gap:8px;">
+          <svg style="animation: spin 1s linear infinite;" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle>
+            <path d="M12 2a10 10 0 0 1 10 10"></path>
+          </svg>
+          ${isEnforcer ? 'Issuing Official Citation...' : 'Submitting Report...'}
+        </span>`;
+    }
+
     try {
       await submitViolationReport(payload);
     } catch (err) {
       console.warn('Submit report background note:', err);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.style.opacity = '';
+        submitBtn.style.cursor = '';
+        submitBtn.innerHTML = origBtnHtml;
+      }
     }
 
     // Success dialog setup
