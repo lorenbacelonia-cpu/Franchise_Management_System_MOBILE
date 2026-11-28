@@ -99,10 +99,14 @@ function startLiveVerificationPolling() {
         const prevAvail = currentVerifiedRecord.availability;
         const prevPhoto = currentVerifiedRecord.driverPhoto;
         const prevDriver = currentVerifiedRecord.driver;
+        const prevExpiry = currentVerifiedRecord.expiry;
+        const prevOperator = currentVerifiedRecord.operator;
         const hasDataChanged = freshRecord.status !== prevStatus ||
           freshRecord.availability !== prevAvail ||
           freshRecord.driverPhoto !== prevPhoto ||
-          freshRecord.driver !== prevDriver;
+          freshRecord.driver !== prevDriver ||
+          freshRecord.expiry !== prevExpiry ||
+          freshRecord.operator !== prevOperator;
 
         if (hasDataChanged) {
           console.log('🔄 [Live Polling] Driver/Status updated from Admin:', freshRecord.status, freshRecord.driver);
@@ -136,7 +140,9 @@ document.addEventListener('visibilitychange', async () => {
           freshRecord.status !== currentVerifiedRecord.status ||
           freshRecord.availability !== currentVerifiedRecord.availability ||
           freshRecord.driverPhoto !== currentVerifiedRecord.driverPhoto ||
-          freshRecord.driver !== currentVerifiedRecord.driver
+          freshRecord.driver !== currentVerifiedRecord.driver ||
+          freshRecord.expiry !== currentVerifiedRecord.expiry ||
+          freshRecord.operator !== currentVerifiedRecord.operator
         ) {
           currentVerifiedRecord = {
             ...currentVerifiedRecord,

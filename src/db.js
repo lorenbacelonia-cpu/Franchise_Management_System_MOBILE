@@ -107,6 +107,31 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
 
   addTerm(plateNo);
 
+  // 0. Check if rawText is a Web URL with query parameters (e.g. from Google Lens or camera scan)
+  let urlDriverId = null;
+  if (rawText && (rawText.startsWith('http://') || rawText.startsWith('https://') || rawText.includes('?'))) {
+    try {
+      const urlStr = rawText.startsWith('http') ? rawText : `http://dummy.local/?${rawText.split('?')[1] || rawText}`;
+      const urlObj = new URL(urlStr);
+      const qPlate = urlObj.searchParams.get('plate') || urlObj.searchParams.get('plate_no') || urlObj.searchParams.get('mtop');
+      const qDriver = urlObj.searchParams.get('driver') || urlObj.searchParams.get('driver_name');
+      const qOperator = urlObj.searchParams.get('operator') || urlObj.searchParams.get('operator_name');
+      const qApp = urlObj.searchParams.get('app_no') || urlObj.searchParams.get('application_no');
+      const qId = urlObj.searchParams.get('driver_id') || urlObj.searchParams.get('id');
+
+      if (qPlate) addTerm(qPlate);
+      if (qDriver) addTerm(qDriver);
+      if (qOperator) addTerm(qOperator);
+      if (qApp) addTerm(qApp);
+      if (qId) {
+        addTerm(qId);
+        if (/^[0-9a-f-]{36}$/i.test(qId)) {
+          urlDriverId = qId;
+        }
+      }
+    } catch { }
+  }
+
   if (rawText) {
     // 1. Check if rawText is JSON
     try {
@@ -130,6 +155,9 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
         }
         if (parsed.id) {
           addTerm(parsed.id);
+          if (/^[0-9a-f-]{36}$/i.test(parsed.id)) {
+            urlDriverId = parsed.id;
+          }
         }
       }
     } catch { }
@@ -149,7 +177,8 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
     if (!row) return row;
     const hasPhoto = row.driver_photo || (Array.isArray(row.fare_matrix) && row.fare_matrix.some(x => x && (x.id === '__driver_photo__' || x.photo)));
     if (!hasPhoto) {
-      for (const plate of primaryPlates) {
+      const platesToCheck = new Set([...primaryPlates, row.city_plate_number, row.mtop_number].filter(Boolean));
+      for (const plate of platesToCheck) {
         try {
           const { data, error } = await supabase
             .from('driver_photos')
@@ -166,6 +195,22 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
     }
     return row;
   };
+
+  // Tier 0: Search directly by UUID id if present in QR URL
+  if (urlDriverId) {
+    for (const tableName of targetTables) {
+      try {
+        const { data, error } = await supabase
+          .from(tableName)
+          .select('*')
+          .eq('id', urlDriverId)
+          .limit(1);
+        if (!error && data && data.length > 0) {
+          return await enrichPhotoIfMissing({ ...data[0], _sourceTable: tableName });
+        }
+      } catch { }
+    }
+  }
 
   // Tier 1A: Search by exact plate matches first
   for (const tableName of targetTables) {
