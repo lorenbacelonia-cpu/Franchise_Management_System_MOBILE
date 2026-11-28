@@ -1004,11 +1004,6 @@ function isMatchingPassengerReporter(compStr, currentUser, userPlates = [], subm
     if (firstName && firstName.length >= 3 && comp.startsWith(firstName)) return true;
   }
 
-  // Default for passenger demo/guest test accounts
-  if ((rawUser === 'passenger' || rawUser === 'guest') && comp.includes('pas')) {
-    return true;
-  }
-
   return false;
 }
 

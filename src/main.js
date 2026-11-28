@@ -3016,16 +3016,6 @@ function setupVerificationActions() {
     });
   }
 
-  // Demo Record Testing Listeners
-  document.querySelectorAll('.btn-test-plate').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const plate = btn.getAttribute('data-plate');
-      if (plate) {
-        handleScannedCode(plate);
-      }
-    });
-  });
-
   // Driver Photo Modal Close Listeners
   const closePhotoBtn = document.getElementById('btn-close-driver-photo');
   const photoBackdrop = document.getElementById('driver-photo-modal-backdrop');
