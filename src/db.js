@@ -449,6 +449,9 @@ export function dbRowToRecord(row, rawText = '') {
   }
 
   // Fallback to QR payload photo if present and database row has none
+  if (!rawDriverPhoto && urlParams) {
+    rawDriverPhoto = urlParams.get('photo') || urlParams.get('driver_photo') || urlParams.get('image') || urlParams.get('img') || null;
+  }
   if (!rawDriverPhoto && rawText) {
     try {
       const match = rawText.match(/[?&](?:photo|driver_photo|image)=([^&]+)/i);
