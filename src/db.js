@@ -730,16 +730,16 @@ export async function submitEnforcerViolation(reportData) {
   // 3. Fallback to unified passenger_complaints with enforcer metadata
   try {
     const fallbackPayload = {
+      tracking_number: 'ENF-' + Date.now(),
       complainant_name: `[Enforcer] ${enforcerName} (${enforcerBadge})`,
       city_plate_number: plate,
       mtop_number: plate || reportData.city_plate_number || '—',
       vehicle_category: category,
-      issue_type: `[Citation] ${violationType}`,
+      complaint_type: `[Citation] ${violationType}`,
       description: fullDescription,
       incident_date: new Date().toISOString().split('T')[0],
-      status: 'Under Investigation',
-      evidence_image: evidenceImageUrl,
-      evidence_filename: evidenceFileName
+      status: 'Pending',
+      evidence_url: evidenceImageUrl
     };
 
     const { data: fbData, error: fbErr } = await supabase
@@ -760,7 +760,7 @@ export async function submitEnforcerViolation(reportData) {
 
 /**
  * 2. PASSENGER OVERCHARGING & COMPLAINT STORAGE
- * Table: 'passenger_complaints' & 'complaint_attachments'
+ * Table: 'passenger_complaints'
  */
 export async function submitPassengerReport(reportData) {
   const plate = reportData.plate_no || reportData.city_plate_number || '—';
@@ -768,7 +768,7 @@ export async function submitPassengerReport(reportData) {
   const rawReporter = reportData.reporter_username || reportData.reporter_name || 'Passenger User';
   const maskedReporter = maskReporterName(rawReporter);
 
-  // Keep description concise and avoid duplicate space-consuming driver details
+  // Keep description concise and clear
   const descParts = [
     reportData.fare_charged ? `Actual Fare: ₱${reportData.fare_charged}` : '',
     reportData.attachment?.name ? `📎 Proof: ${reportData.attachment.name}` : '',
@@ -778,70 +778,66 @@ export async function submitPassengerReport(reportData) {
   const fullDescription = descParts.join(' | ') || (reportData.description || 'Passenger report filed.');
 
   const hasAttachment = Boolean(reportData.attachment?.dataUrl);
-  const evidenceFileName = hasAttachment ? (reportData.attachment.name || 'evidence.jpg') : null;
   const evidenceImageUrl = hasAttachment ? await uploadEvidenceToStorage(reportData.attachment, 'reports') : null;
 
   // Local cache for Passenger Report History
   cacheLocalReport(reportData, maskedReporter, fullDescription, 'passenger_complaints');
 
-  const passengerPayloadWithImage = {
+  const trackingNo = 'TRK-' + Date.now();
+  const complaintType = reportData.report_type || reportData.complaint_type || reportData.issue_type || 'Overcharging (Excess Fare)';
+
+  const passengerPayload = {
+    tracking_number: trackingNo,
     complainant_name: maskedReporter,
+    contact_number: reportData.contact_number || reportData.contact || null,
+    email: reportData.email || reportData.reporter_email || null,
     city_plate_number: plate,
     mtop_number: plate || reportData.city_plate_number || '—',
     vehicle_category: category,
-    issue_type: reportData.report_type || 'Overcharging (Excess Fare)',
-    description: fullDescription,
+    driver_name: reportData.driver_name || null,
+    operator_name: reportData.operator_name || null,
     incident_date: new Date().toISOString().split('T')[0],
-    status: 'Under Investigation',
-    evidence_image: evidenceImageUrl,
-    evidence_filename: evidenceFileName
+    incident_time: new Date().toLocaleTimeString('en-US', { hour12: false }),
+    incident_location: reportData.incident_location || reportData.location || 'Tabaco City',
+    complaint_type: complaintType,
+    description: fullDescription,
+    status: 'Pending',
+    evidence_url: evidenceImageUrl || (hasAttachment ? reportData.attachment.dataUrl : null)
   };
 
-  const passengerPayloadStandard = {
-    complainant_name: maskedReporter,
-    city_plate_number: plate,
-    mtop_number: plate || reportData.city_plate_number || '—',
-    vehicle_category: category,
-    issue_type: reportData.report_type || 'Overcharging (Excess Fare)',
-    description: fullDescription,
-    incident_date: new Date().toISOString().split('T')[0],
-    status: 'Under Investigation'
-  };
-
-  // 1. Try insert with image evidence column
-  try {
-    if (hasAttachment || evidenceImageUrl) {
-      const { data: imgData, error: imgErr } = await supabase
-        .from('passenger_complaints')
-        .insert([passengerPayloadWithImage])
-        .select();
-
-      if (!imgErr && imgData && imgData.length > 0) {
-        console.log('✅ Passenger report with photo saved:', imgData[0]);
-        await saveAttachmentRecord('complaint_attachments', 'complaint_id', imgData[0].id, reportData.attachment);
-        return { success: true, data: imgData[0], table: 'passenger_complaints' };
-      }
-    }
-  } catch (err) {
-    console.warn('Image column insert note:', err);
-  }
-
-  // 2. Standard passenger_complaints insert
   try {
     const { data, error } = await supabase
       .from('passenger_complaints')
-      .insert([passengerPayloadStandard])
+      .insert([passengerPayload])
       .select();
 
     if (!error && data && data.length > 0) {
-      console.log('✅ Passenger report saved:', data[0]);
-      if (hasAttachment) {
-        await saveAttachmentRecord('complaint_attachments', 'complaint_id', data[0].id, reportData.attachment);
+      console.log('✅ Passenger report saved to passenger_complaints:', data[0]);
+
+      // Push notification for realtime Admin alert
+      try {
+        await supabase.from('mobile_notifications').insert([{
+          recipient_type: 'all',
+          title: '🚨 New Passenger Report',
+          message: `${maskedReporter} filed a report for Unit ${plate}: ${complaintType}`,
+          record_type: 'complaint',
+          record_id: data[0].id,
+          plate_number: plate,
+          status: 'Pending',
+          is_read: false
+        }]);
+      } catch (notifErr) {
+        console.warn('Notification insert notice:', notifErr);
       }
+
       return { success: true, data: data[0], table: 'passenger_complaints' };
+    } else if (error) {
+      console.error('❌ Error inserting passenger report:', error);
+      return { success: false, error: error.message };
     }
   } catch (err) {
-    console.warn('passenger_complaints insert exception:', err);
+    console.error('❌ Exception in submitPassengerReport:', err);
+    return { success: false, error: err.message };
   }
 
   return { success: true };
