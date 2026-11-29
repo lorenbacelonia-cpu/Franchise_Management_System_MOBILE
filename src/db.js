@@ -641,13 +641,16 @@ export async function submitEnforcerViolation(reportData) {
 
   // 1. Save directly into Admin violations table (violations_tricycle_admin or violations_pedicab_admin)
   const adminViolTable = category === 'Pedicab' ? 'violations_pedicab_admin' : 'violations_tricycle_admin';
+  let primarySaved = null;
   try {
     const adminViolPayload = {
       city_plate_number: plate,
       mtop_number: plate,
       plate_number: reportData.plate_no ? `${reportData.plate_no}-${category === 'Pedicab' ? 'PED' : 'TR'}` : plate,
+      vehicle_category: category,
       operator_name: reportData.operator_name || 'Registered Operator',
       driver_name: reportData.driver_name || 'Apprehended Driver',
+      officer_name: enforcerName,
       violation_type: violationType,
       location: reportData.location || 'Tabaco City Commercial Center',
       fine_amount: Number(reportData.fine_amount) || (category === 'Pedicab' ? 300 : 500),
@@ -667,12 +670,35 @@ export async function submitEnforcerViolation(reportData) {
 
     if (!vErr && vData && vData.length > 0) {
       console.log(`✅ Violation Citation saved to ${adminViolTable}:`, vData[0]);
-      return { success: true, data: vData[0], table: adminViolTable };
+      primarySaved = { success: true, data: vData[0], table: adminViolTable };
     } else if (vErr) {
-      console.warn(`Admin ${adminViolTable} insert note:`, vErr.message);
+      console.error(`Admin ${adminViolTable} insert error:`, vErr.message);
     }
   } catch (err) {
     console.warn('Admin violation table exception:', err);
+  }
+
+  // Also mirror to dedicated 'enforcer_violations' table
+  try {
+    const { data: enfData, error: enfErr } = await supabase
+      .from('enforcer_violations')
+      .insert([enforcerPayload])
+      .select();
+
+    if (!enfErr && enfData && enfData.length > 0) {
+      console.log('✅ Violation Citation mirrored to enforcer_violations:', enfData[0]);
+      if (!primarySaved) {
+        primarySaved = { success: true, data: enfData[0], table: 'enforcer_violations' };
+      }
+    } else if (enfErr) {
+      console.warn('enforcer_violations insert note:', enfErr.message);
+    }
+  } catch (err) {
+    console.warn('enforcer_violations table exception:', err);
+  }
+
+  if (primarySaved) {
+    return primarySaved;
   }
 
   // 1b. Fallback to unified violations table
