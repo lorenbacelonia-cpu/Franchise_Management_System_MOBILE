@@ -318,6 +318,53 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
     }
   }
 
+  // Tier 6: Check standalone driver_photos and system_qr_codes tables if master record wasn't matched
+  const qrTables = isPedicabHint
+    ? ['system_qr_codes_pedicab_admin', 'system_qr_codes_tricycle_admin']
+    : ['system_qr_codes_tricycle_admin', 'system_qr_codes_pedicab_admin'];
+
+  for (const plate of primaryPlates) {
+    try {
+      const { data: photoData, error: photoErr } = await supabase
+        .from('driver_photos')
+        .select('*')
+        .or(`city_plate_number.eq.${plate},mtop_number.eq.${plate}`)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (!photoErr && photoData && photoData.length > 0 && photoData[0].driver_photo) {
+        return {
+          city_plate_number: photoData[0].city_plate_number || plate,
+          mtop_number: photoData[0].mtop_number || plate,
+          driver_name: photoData[0].driver_name || '',
+          vehicle_category: photoData[0].vehicle_category || (isPedicabHint ? 'Pedicab' : 'Tricycle'),
+          driver_photo: photoData[0].driver_photo,
+          status: 'Active',
+          _sourceTable: 'driver_photos'
+        };
+      }
+    } catch { }
+
+    for (const qrTable of qrTables) {
+      try {
+        const { data: qrData, error: qrErr } = await supabase
+          .from(qrTable)
+          .select('*')
+          .or(`city_plate_number.eq.${plate},mtop_number.eq.${plate}`)
+          .limit(1);
+
+        if (!qrErr && qrData && qrData.length > 0) {
+          return await enrichPhotoIfMissing({
+            ...qrData[0],
+            vehicle_category: qrTable.includes('tricycle') ? 'Tricycle' : 'Pedicab',
+            status: 'Active',
+            _sourceTable: qrTable
+          });
+        }
+      } catch { }
+    }
+  }
+
   return null;
 }
 
@@ -325,24 +372,34 @@ export async function fetchFranchiseByPlate(plateNo, rawText = '') {
  * Convert an Admin Supabase DB row into the app's internal verified record format.
  */
 export function dbRowToRecord(row, rawText = '') {
+  // Parse optional URL query params from scanned QR as fallbacks for partial rows (e.g. driver_photos)
+  let urlParams = null;
+  if (rawText && (rawText.includes('?') || rawText.startsWith('http'))) {
+    try {
+      const urlStr = rawText.startsWith('http') ? rawText : `http://dummy.local/?${rawText.split('?')[1] || rawText}`;
+      urlParams = new URL(urlStr).searchParams;
+    } catch { }
+  }
+
   const sourceTable = row._sourceTable || '';
-  const isTricycle = sourceTable.includes('tricycle') || /tricycle|trike/i.test(row.vehicle_category || row.vehicle_type || row.type || '');
+  const isTricycle = sourceTable.includes('tricycle') || /tricycle|trike/i.test(row.vehicle_category || row.vehicle_type || row.type || urlParams?.get('type') || '');
   const vehicleType = isTricycle ? 'Tricycle' : 'Pedicab';
 
   // Construct full driver name if separated
   const driverFullName = row.driver_name ||
     [row.driver_first_name, row.driver_middle_name, row.driver_last_name].filter(Boolean).join(' ') ||
-    row.driver || row.drivername || '—';
+    row.driver || row.drivername || urlParams?.get('driver') || '—';
 
   // Construct full operator name if separated
   const operatorFullName = row.operator_name ||
     [row.operator_first_name, row.operator_middle_name, row.operator_last_name].filter(Boolean).join(' ') ||
-    row.operator || row.owner || row.fullname || '—';
+    row.operator || row.owner || row.fullname || urlParams?.get('operator') || '—';
 
-  const rawStatus = (row.status || 'Active').trim();
+  const rawStatus = (row.status || urlParams?.get('status') || 'Active').trim();
   const rawAvail = (row.availability || '').trim();
-  const expiryDateStr = row.expiration_date || row.expiry || row.expiry_date || row.valid_until
-    ? String(row.expiration_date || row.expiry || row.expiry_date || row.valid_until).substring(0, 10)
+  const rawExp = row.expiration_date || row.expiry || row.expiry_date || row.valid_until || urlParams?.get('exp') || urlParams?.get('expiry');
+  const expiryDateStr = rawExp
+    ? String(rawExp).substring(0, 10)
     : '2026-12-31';
 
   // Automatically mark expired if permit expiration date has passed, or detect suspension
@@ -415,8 +472,8 @@ export function dbRowToRecord(row, rawText = '') {
     operator: operatorFullName,
     driver: driverFullName,
     driverPhoto: driverPhoto || null,
-    plateNo: row.city_plate_number || row.plate_number || row.mtop_number || row.plate_no || row.plate || '—',
-    route: row.route_parada || row.route || row.parada || row.line || row.route_name || 'Tabaco City Route',
+    plateNo: row.city_plate_number || row.plate_number || row.mtop_number || row.plate_no || row.plate || urlParams?.get('plate') || '—',
+    route: row.route_parada || row.route || row.parada || row.line || row.route_name || urlParams?.get('route') || 'Tabaco City Route',
     expiry: expiryDateStr,
     touristGuide: (row.tourist_guide === true || row.tourist_guide === 'Yes' || row.tourist === 'Yes') ? 'Yes' : 'No',
     availability: row.availability || (isStatusActive ? 'Available / On-Duty' : resolvedStatus === 'Expired' ? 'Expired (Permit Needs Renewal)' : resolvedStatus === 'Suspended' ? 'Suspended (Not Authorized to Convey Passengers)' : resolvedStatus),
