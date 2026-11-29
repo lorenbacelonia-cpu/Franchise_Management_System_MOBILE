@@ -552,15 +552,23 @@ export async function uploadEvidenceToStorage(attachment, subfolder = 'evidence'
     const dataUrl = attachment.dataUrl;
     const parts = dataUrl.split(',');
     const mime = parts[0].match(/:(.*?);/)?.[1] || 'image/jpeg';
-    const ext = mime.includes('png') ? 'png' : 'jpg';
+    const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
     const fileName = `${subfolder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
 
     let fileBody;
-    if (typeof fetch !== 'undefined') {
+    if (parts[1] && typeof atob === 'function') {
+      const binaryStr = atob(parts[1]);
+      const len = binaryStr.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      fileBody = new Blob([bytes], { type: mime });
+    } else if (typeof Buffer !== 'undefined' && parts[1]) {
+      fileBody = Buffer.from(parts[1], 'base64');
+    } else if (typeof fetch !== 'undefined') {
       const res = await fetch(dataUrl);
       fileBody = await res.blob();
-    } else if (typeof Buffer !== 'undefined') {
-      fileBody = Buffer.from(parts[1], 'base64');
     }
 
     if (fileBody) {
@@ -577,6 +585,8 @@ export async function uploadEvidenceToStorage(attachment, subfolder = 'evidence'
           console.log('✅ Actual photo uploaded to Supabase Storage:', urlData.publicUrl);
           return urlData.publicUrl;
         }
+      } else if (error) {
+        console.warn('Storage upload error, falling back to direct image data:', error.message);
       }
     }
   } catch (err) {
