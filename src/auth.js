@@ -753,8 +753,11 @@ function buildSessionUser(userObj, roleName, fallbackContact = '') {
     }
   }
 
-  if (parsedName && (parsedName.includes('[') || parsedName.includes('(') || parsedName.includes('{'))) {
-    parsedName = parsedName.replace(/\[.*?\]|\(.*?\)|Ref|\{.*?\}/g, '').trim();
+  if (parsedName) {
+    parsedName = parsedName.replace(/\[RESTRICTED\]/gi, '').trim();
+    if (parsedName.includes('[') || parsedName.includes('(') || parsedName.includes('{')) {
+      parsedName = parsedName.replace(/\[.*?\]|\(.*?\)|Ref|\{.*?\}/g, '').trim();
+    }
   }
 
   return {
@@ -877,6 +880,16 @@ export async function loginUser(identifier, password, selectedRole = 'Passenger'
   for (const table of targetTables) {
     const user = await queryUserFromTable(table);
     if (user) {
+      // Check if account has been restricted by TRD Admin
+      const isRestricted = (user.status && (user.status.toLowerCase() === 'restricted' || user.status.toLowerCase() === 'inactive')) ||
+        (user.fullname && /\[RESTRICTED\]/i.test(user.fullname));
+      if (isRestricted) {
+        return {
+          success: false,
+          error: `Access Restricted: Your ${targetRoleName} account has been restricted by TRD Administration. You are not permitted to log in to the mobile scanner.`
+        };
+      }
+
       if (!verifyPassword(user, password, isEnforcer)) {
         return { success: false, error: 'Incorrect password. Please try again.' };
       }
@@ -891,6 +904,15 @@ export async function loginUser(identifier, password, selectedRole = 'Passenger'
   for (const table of otherTables) {
     const otherUser = await queryUserFromTable(table);
     if (otherUser) {
+      const isOtherRestricted = (otherUser.status && (otherUser.status.toLowerCase() === 'restricted' || otherUser.status.toLowerCase() === 'inactive')) ||
+        (otherUser.fullname && /\[RESTRICTED\]/i.test(otherUser.fullname));
+      if (isOtherRestricted) {
+        return {
+          success: false,
+          error: `Access Restricted: Your ${otherRoleName} account has been restricted by TRD Administration. You are not permitted to log in to the mobile scanner.`
+        };
+      }
+
       if (verifyPassword(otherUser, password, !isEnforcer)) {
         const sessionUser = buildSessionUser(otherUser, otherRoleName, cleanIdentifier);
         persistSession(sessionUser);
@@ -933,7 +955,16 @@ export async function loginWithEmailVerification(contactInput, selectedRole = 'P
           .ilike('email', cleanContact)
           .limit(1);
         if (!error && data && data.length > 0) {
-          const sessionUser = buildSessionUser(data[0], targetRoleName, cleanContact);
+          const u = data[0];
+          const isRestricted = (u.status && (u.status.toLowerCase() === 'restricted' || u.status.toLowerCase() === 'inactive')) ||
+            (u.fullname && /\[RESTRICTED\]/i.test(u.fullname));
+          if (isRestricted) {
+            return {
+              success: false,
+              error: `Access Restricted: Your ${targetRoleName} account has been restricted by TRD Administration. You are not permitted to log in to the mobile scanner.`
+            };
+          }
+          const sessionUser = buildSessionUser(u, targetRoleName, cleanContact);
           persistSession(sessionUser);
           return { success: true, user: sessionUser };
         }
@@ -948,7 +979,16 @@ export async function loginWithEmailVerification(contactInput, selectedRole = 'P
             .or(`contact_number.eq.${cleanContact},contact_number.ilike.%${cleanDigits}%`)
             .limit(1);
           if (!error && data && data.length > 0) {
-            const sessionUser = buildSessionUser(data[0], targetRoleName, cleanContact);
+            const u = data[0];
+            const isRestricted = (u.status && (u.status.toLowerCase() === 'restricted' || u.status.toLowerCase() === 'inactive')) ||
+              (u.fullname && /\[RESTRICTED\]/i.test(u.fullname));
+            if (isRestricted) {
+              return {
+                success: false,
+                error: `Access Restricted: Your ${targetRoleName} account has been restricted by TRD Administration. You are not permitted to log in to the mobile scanner.`
+              };
+            }
+            const sessionUser = buildSessionUser(u, targetRoleName, cleanContact);
             persistSession(sessionUser);
             return { success: true, user: sessionUser };
           }
@@ -962,7 +1002,16 @@ export async function loginWithEmailVerification(contactInput, selectedRole = 'P
         .ilike('username', cleanContact)
         .limit(1);
       if (!unameErr && byUname && byUname.length > 0) {
-        const sessionUser = buildSessionUser(byUname[0], targetRoleName, cleanContact);
+        const u = byUname[0];
+        const isRestricted = (u.status && (u.status.toLowerCase() === 'restricted' || u.status.toLowerCase() === 'inactive')) ||
+          (u.fullname && /\[RESTRICTED\]/i.test(u.fullname));
+        if (isRestricted) {
+          return {
+            success: false,
+            error: `Access Restricted: Your ${targetRoleName} account has been restricted by TRD Administration. You are not permitted to log in to the mobile scanner.`
+          };
+        }
+        const sessionUser = buildSessionUser(u, targetRoleName, cleanContact);
         persistSession(sessionUser);
         return { success: true, user: sessionUser };
       }
