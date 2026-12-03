@@ -963,9 +963,9 @@ async function fetchPassengerNotifications(currentUser, readIds) {
     const latestAdminReply = relatedReplies.filter(r => r.sender === 'admin' || (r.sender_name && r.sender_name.toLowerCase().includes('admin'))).slice(-1)[0];
 
     const adminResponse =
+      (latestAdminReply ? latestAdminReply.message : null) ||
       item.admin_response ||
       item.admin_remarks ||
-      (latestAdminReply ? latestAdminReply.message : null) ||
       (item.admin_decision && item.admin_decision !== status ? item.admin_decision : null) ||
       (relatedNotif && relatedNotif.title && !relatedNotif.title.includes('New Passenger Report') ? relatedNotif.message : null) ||
       (status !== 'Pending' ? `Official TRD Decision: Marked as [${status}].` : null);
