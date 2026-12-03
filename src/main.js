@@ -1,13 +1,24 @@
 import './style.css';
 import { parseQRCode } from './parser.js';
 import { initScanner, stopScanner, setSoundEnabled, isSoundActive, switchNextCamera, toggleTorch, scanImageFile } from './scanner.js';
-import { saveScanToHistory } from './history.js';
-import { fetchFranchiseByPlate, dbRowToRecord, submitViolationReport, fetchRoleNotifications, markNotificationAsRead, markAllNotificationsRead, subscribeToRealtimeStatusUpdates, deleteReportRecord, deleteFranchiseRecord } from './db.js';
+import {
+  fetchFranchiseByPlate,
+  fetchCategoryFareMatrixFromDb,
+  dbRowToRecord,
+  submitViolationReport,
+  fetchRoleNotifications,
+  markNotificationAsRead,
+  markAllNotificationsRead,
+  subscribeToRealtimeStatusUpdates,
+  deleteReportRecord,
+  purgeLegacyLocalCaches
+} from './db.js';
 import {
   loginUser,
   logoutUser,
   getCurrentUser,
   isLoggedIn,
+  verifyActiveSessionInDb,
   registerUser,
   formatFormalName,
   formatFormalUsername,
@@ -43,35 +54,117 @@ function normalizePlate(p) {
   return String(p || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function handleLiveRealtimeSync(payload) {
-  console.log('🔔 [Live Realtime Event]:', payload);
+function hasVerifiedRecordChanged(prev, next) {
+  if (!prev || !next) return true;
+  return (
+    prev.fromDatabase !== next.fromDatabase ||
+    prev.status !== next.status ||
+    prev.availability !== next.availability ||
+    prev.driverPhoto !== next.driverPhoto ||
+    prev.driver !== next.driver ||
+    prev.operator !== next.operator ||
+    prev.plateNo !== next.plateNo ||
+    prev.vehicleType !== next.vehicleType ||
+    prev.route !== next.route ||
+    prev.expiry !== next.expiry ||
+    prev.touristGuide !== next.touristGuide ||
+    prev.fareFee !== next.fareFee ||
+    prev.sanctionReason !== next.sanctionReason ||
+    prev.licenseNo !== next.licenseNo ||
+    JSON.stringify(prev.fareMatrix || null) !== JSON.stringify(next.fareMatrix || null)
+  );
+}
+
+async function refreshCurrentVerifiedRecordFromDb(notifyChanges = true) {
+  if (!currentVerifiedRecord) return;
+  const plate = currentVerifiedRecord.plateNo && currentVerifiedRecord.plateNo !== '—' ? currentVerifiedRecord.plateNo : '';
+  const driverId = currentVerifiedRecord.driverId || '';
+  if (!plate && !driverId && !currentVerifiedRecord.raw) return;
+
+  try {
+    const freshRow = await fetchFranchiseByPlate(plate, currentVerifiedRecord.raw || '', driverId);
+    if (freshRow) {
+      const freshRecord = dbRowToRecord(freshRow, currentVerifiedRecord.raw || '');
+      if (hasVerifiedRecordChanged(currentVerifiedRecord, freshRecord)) {
+        const wasSuspended = /suspend/i.test(currentVerifiedRecord.status) || /suspend/i.test(currentVerifiedRecord.availability);
+        const nowSuspended = /suspend/i.test(freshRecord.status) || /suspend/i.test(freshRecord.availability);
+
+        currentVerifiedRecord = freshRecord;
+        renderVerificationDashboard(currentVerifiedRecord);
+        if (activeView === 'view-fare') {
+          const searchInput = document.getElementById('fare-search-input');
+          renderFareMatrixPage(currentVerifiedRecord.vehicleType, searchInput?.value || '');
+        }
+
+        if (notifyChanges) {
+          if (wasSuspended && !nowSuspended) {
+            showToast(`🎉 Driver suspension LIFTED for Unit ${currentVerifiedRecord.plateNo}! Status is now ${currentVerifiedRecord.status.toUpperCase()}.`);
+          } else if (!wasSuspended && nowSuspended) {
+            showToast(`⛔ Unit ${currentVerifiedRecord.plateNo} — Driver has been placed under SUSPENSION!`);
+          }
+        }
+      }
+    } else if (currentVerifiedRecord.fromDatabase) {
+      // Admin deleted this franchise record from the database
+      currentVerifiedRecord = {
+        ...parseQRCode(currentVerifiedRecord.raw || currentVerifiedRecord.plateNo, currentVerifiedRecord.vehicleType),
+        plateNo: currentVerifiedRecord.plateNo || '—',
+        vehicleType: currentVerifiedRecord.vehicleType || 'Pedicab',
+        fromDatabase: false,
+        status: 'Unregistered',
+        availability: 'Unregistered'
+      };
+      renderVerificationDashboard(currentVerifiedRecord);
+      if (activeView === 'view-fare') {
+        renderFareMatrixPage(currentVerifiedRecord.vehicleType, '');
+      }
+      if (notifyChanges) {
+        showToast(`⚠️ Unit ${currentVerifiedRecord.plateNo} was removed by TRD Administration.`);
+      }
+    }
+  } catch { }
+}
+
+async function checkLiveAccountStatus() {
+  if (!isLoggedIn()) return;
+  const check = await verifyActiveSessionInDb();
+  if (!check.valid) {
+    document.body.classList.remove('user-role-enforcer');
+    const appEl = document.getElementById('app');
+    if (appEl) appEl.classList.remove('user-role-enforcer');
+    const recordProfileBar = document.getElementById('record-user-profile-bar');
+    if (recordProfileBar) recordProfileBar.classList.add('hidden');
+    const navLoginBtn = document.getElementById('nav-btn-login');
+    if (navLoginBtn) navLoginBtn.classList.remove('hidden');
+    currentRoleNotifications = [];
+    updateNotificationBadges(0);
+    updateFareMatrixButtonsUI();
+    showToast(`⛔ ${check.reason || 'Session ended by TRD Administration.'}`);
+    switchView('view-login');
+  }
+}
+
+async function handleLiveRealtimeSync(payload) {
+  const tbl = payload?.table || '';
+
+  if (tbl === 'account_enforcer_mobile' || tbl === 'account_passenger_mobile') {
+    await checkLiveAccountStatus();
+    return;
+  }
+
   if (isLoggedIn()) {
     loadAndRenderNotifications(true);
   }
 
-  const newRow = payload?.new;
-  if (!newRow || !currentVerifiedRecord) return;
-
-  const currentPlate = normalizePlate(currentVerifiedRecord.plateNo);
-  const updatedPlate = normalizePlate(newRow.city_plate_number || newRow.mtop_number || newRow.plate_number);
-
-  if (currentPlate && updatedPlate && (currentPlate === updatedPlate || currentPlate.includes(updatedPlate) || updatedPlate.includes(currentPlate))) {
-    console.log('⚡ [Live Realtime Update] Updating current verified record:', newRow);
-    const freshRecord = dbRowToRecord(newRow, currentVerifiedRecord.raw);
-    const wasSuspended = /suspend/i.test(currentVerifiedRecord.status) || /suspend/i.test(currentVerifiedRecord.availability);
-    const nowSuspended = /suspend/i.test(freshRecord.status) || /suspend/i.test(freshRecord.availability);
-
-    currentVerifiedRecord = {
-      ...currentVerifiedRecord,
-      ...freshRecord
-    };
-
-    renderVerificationDashboard(currentVerifiedRecord);
-
-    if (wasSuspended && !nowSuspended) {
-      showToast(`🎉 Driver suspension LIFTED for Unit ${currentVerifiedRecord.plateNo}! Status is now ACTIVE.`);
-    } else if (!wasSuspended && nowSuspended) {
-      showToast(`⛔ Unit ${currentVerifiedRecord.plateNo} — Driver has been placed under SUSPENSION!`);
+  if (
+    tbl.includes('franchise_records_') ||
+    tbl.includes('system_qr_codes_') ||
+    tbl === 'driver_photos'
+  ) {
+    await refreshCurrentVerifiedRecordFromDb(true);
+    if (activeView === 'view-fare') {
+      const searchInput = document.getElementById('fare-search-input');
+      renderFareMatrixPage(currentVerifiedRecord?.vehicleType || 'Tricycle', searchInput?.value || '');
     }
   }
 }
@@ -87,71 +180,23 @@ function setupGlobalRealtimeSubscription(user = null) {
 function startLiveVerificationPolling() {
   if (liveVerificationPollingTimer) clearInterval(liveVerificationPollingTimer);
   liveVerificationPollingTimer = setInterval(async () => {
-    const viewVerif = document.getElementById('view-verification');
-    if (!viewVerif || !viewVerif.classList.contains('active') || !currentVerifiedRecord?.plateNo || currentVerifiedRecord.plateNo === '—') {
-      return;
+    if (isLoggedIn()) {
+      await checkLiveAccountStatus();
     }
-    try {
-      const freshRow = await fetchFranchiseByPlate(currentVerifiedRecord.plateNo);
-      if (freshRow) {
-        const freshRecord = dbRowToRecord(freshRow, currentVerifiedRecord.raw);
-        const prevStatus = currentVerifiedRecord.status;
-        const prevAvail = currentVerifiedRecord.availability;
-        const prevPhoto = currentVerifiedRecord.driverPhoto;
-        const prevDriver = currentVerifiedRecord.driver;
-        const prevExpiry = currentVerifiedRecord.expiry;
-        const prevOperator = currentVerifiedRecord.operator;
-        const hasDataChanged = freshRecord.status !== prevStatus ||
-          freshRecord.availability !== prevAvail ||
-          freshRecord.driverPhoto !== prevPhoto ||
-          freshRecord.driver !== prevDriver ||
-          freshRecord.expiry !== prevExpiry ||
-          freshRecord.operator !== prevOperator;
-
-        if (hasDataChanged) {
-          console.log('🔄 [Live Polling] Driver/Status updated from Admin:', freshRecord.status, freshRecord.driver);
-          const wasSuspended = /suspend/i.test(prevStatus) || /suspend/i.test(prevAvail);
-          const nowSuspended = /suspend/i.test(freshRecord.status) || /suspend/i.test(freshRecord.availability);
-
-          currentVerifiedRecord = {
-            ...currentVerifiedRecord,
-            ...freshRecord
-          };
-          renderVerificationDashboard(currentVerifiedRecord);
-
-          if (wasSuspended && !nowSuspended) {
-            showToast(`🎉 Driver suspension LIFTED for Unit ${currentVerifiedRecord.plateNo}! Status is now ACTIVE.`);
-          } else if (!wasSuspended && nowSuspended) {
-            showToast(`⛔ Unit ${currentVerifiedRecord.plateNo} — Driver has been placed under SUSPENSION!`);
-          }
-        }
-      }
-    } catch { }
+    if ((activeView === 'view-verification' || activeView === 'view-fare') && currentVerifiedRecord) {
+      await refreshCurrentVerifiedRecordFromDb(true);
+    }
   }, 2500);
 }
 
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && currentVerifiedRecord?.plateNo && currentVerifiedRecord.plateNo !== '—') {
-    try {
-      const freshRow = await fetchFranchiseByPlate(currentVerifiedRecord.plateNo);
-      if (freshRow) {
-        const freshRecord = dbRowToRecord(freshRow, currentVerifiedRecord.raw);
-        if (
-          freshRecord.status !== currentVerifiedRecord.status ||
-          freshRecord.availability !== currentVerifiedRecord.availability ||
-          freshRecord.driverPhoto !== currentVerifiedRecord.driverPhoto ||
-          freshRecord.driver !== currentVerifiedRecord.driver ||
-          freshRecord.expiry !== currentVerifiedRecord.expiry ||
-          freshRecord.operator !== currentVerifiedRecord.operator
-        ) {
-          currentVerifiedRecord = {
-            ...currentVerifiedRecord,
-            ...freshRecord
-          };
-          renderVerificationDashboard(currentVerifiedRecord);
-        }
-      }
-    } catch { }
+  if (document.visibilityState === 'visible') {
+    if (isLoggedIn()) {
+      await checkLiveAccountStatus();
+    }
+    if (currentVerifiedRecord) {
+      await refreshCurrentVerifiedRecordFromDb(false);
+    }
   }
 });
 
@@ -242,7 +287,10 @@ export function applySignupRoleTheme() {
   if (signupSucc) { signupSucc.textContent = ''; signupSucc.classList.add('hidden'); }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  // Purge any legacy cached localStorage records from older source code versions
+  purgeLegacyLocalCaches();
+
   // Setup all event handlers and views
   setupNavigation();
   setupSoundToggle();
@@ -261,9 +309,14 @@ document.addEventListener('DOMContentLoaded', () => {
   setupGlobalRealtimeSubscription();
   startLiveVerificationPolling();
 
-  // Restore logged-in state if active session exists
+  // Restore logged-in state ONLY after verifying session against live Supabase database
   if (isLoggedIn()) {
-    showLoggedInState(getCurrentUser());
+    const sessionCheck = await verifyActiveSessionInDb();
+    if (sessionCheck.valid && sessionCheck.user) {
+      showLoggedInState(sessionCheck.user);
+    } else {
+      loadAndRenderNotifications();
+    }
   } else {
     loadAndRenderNotifications();
   }
@@ -439,7 +492,7 @@ function switchView(viewId) {
 
   // Handle Fare Matrix Page setup on view switch
   if (viewId === 'view-fare') {
-    const mode = currentVerifiedRecord?.vehicleType || currentVehicleMode;
+    const mode = currentVerifiedRecord?.vehicleType || 'Tricycle';
     renderFareMatrixPage(mode);
   }
 
@@ -1924,86 +1977,85 @@ async function startCameraScanner() {
 async function handleIncomingUrlVerification(rawUrl) {
   if (!rawUrl) return;
 
-  // 1. Immediately parse parameters from the QR URL so the screen displays instantly
-  let record = parseQRCode(rawUrl);
+  // Extract only lookup identifiers (plate / driver_id / app_no) — never display stale QR URL parameters as verified
+  const parsed = parseQRCode(rawUrl);
+  let record = parsed;
   let isFoundInDb = false;
 
-  currentVerifiedRecord = record;
-  renderVerificationDashboard(record);
-  switchView('view-verification');
-  showToast('🔍 Verifying ' + (record.vehicleType || 'Pedicab') + ' Unit (' + (record.plateNo || '') + ')...');
+  showToast('🔍 Verifying unit in TRD Database...');
 
-  // 2. Query Supabase for latest live database record
   try {
-    const dbRow = await fetchFranchiseByPlate(record.plateNo, rawUrl);
+    const dbRow = await fetchFranchiseByPlate(parsed.plateNo, rawUrl, parsed.driverId);
     if (dbRow) {
       record = dbRowToRecord(dbRow, rawUrl);
       isFoundInDb = true;
     } else {
-      if (record.driver && record.driver !== '—' && record.operator && record.operator !== '—') {
-        record.fromDatabase = true;
-      } else {
-        record.fromDatabase = false;
-        record.status = 'Unregistered';
-        record.availability = 'Unregistered';
-        record.vehicleTitle = (record.vehicleType || 'Pedicab') + ' Unregistered Unit';
-      }
+      record = {
+        ...parsed,
+        fromDatabase: false,
+        status: 'Unregistered',
+        availability: 'Unregistered',
+        vehicleTitle: `${parsed.vehicleType || 'Pedicab'} Unregistered Unit`
+      };
     }
   } catch (err) {
     console.warn('Live DB verification notice:', err);
   }
 
   currentVerifiedRecord = record;
-  saveScanToHistory(record);
   renderVerificationDashboard(record);
   switchView('view-verification');
 
-  if (isFoundInDb || (record.driver && record.driver !== '—')) {
+  if (isFoundInDb) {
     if (/suspend/i.test(record.status) || /suspend/i.test(record.availability)) {
-      showToast('⛔ Verified Unit (' + record.plateNo + ') — DRIVER SUSPENDED');
+      showToast(`⛔ Verified Unit (${record.plateNo}) — DRIVER SUSPENDED`);
+    } else if (/deactivat/i.test(record.status)) {
+      showToast(`⛔ Verified Unit (${record.plateNo}) — DEACTIVATED PERMIT`);
     } else if (/expired/i.test(record.status)) {
-      showToast('⚠️ Verified Unit (' + record.plateNo + ') - EXPIRED PERMIT');
+      showToast(`⚠️ Verified Unit (${record.plateNo}) - EXPIRED PERMIT`);
     } else {
-      showToast('✅ Verified Active ' + (record.vehicleType || 'Pedicab') + ' Unit (' + record.plateNo + ')');
+      showToast(`✅ Verified Active ${record.vehicleType || 'Pedicab'} Unit (${record.plateNo})`);
     }
   } else {
-    showToast('⚠️ ' + (record.vehicleType || 'Pedicab') + ' Unregistered Unit (' + (record.plateNo || 'QR') + ')');
+    showToast(`⚠️ ${record.vehicleType || 'Pedicab'} Unregistered Unit (${record.plateNo || 'QR'})`);
   }
 }
 
 async function handleScannedCode(rawText) {
   if (!rawText) return;
 
-  console.log('SCANNED RAW CODE:', rawText);
-  showToast('🔍 Verifying QR Code...');
+  showToast('🔍 Verifying QR Code in TRD Database...');
 
-  // 1. Universal Dynamic QR Code Parsing (detects Pedicab or Tricycle automatically)
-  let record = parseQRCode(rawText);
+  const parsed = parseQRCode(rawText);
+  let record = parsed;
   let isFoundInDb = false;
 
-  // 2. Check Supabase database across all admin tables for live verified records
   try {
-    const dbRow = await fetchFranchiseByPlate(record.plateNo, rawText);
+    const dbRow = await fetchFranchiseByPlate(parsed.plateNo, rawText, parsed.driverId);
     if (dbRow) {
       record = dbRowToRecord(dbRow, rawText);
       isFoundInDb = true;
     } else {
-      record.fromDatabase = false;
-      record.status = 'Unregistered';
-      record.availability = 'Unregistered';
-      record.vehicleTitle = `${record.vehicleType || 'Pedicab'} Unregistered Unit`;
+      record = {
+        ...parsed,
+        fromDatabase: false,
+        status: 'Unregistered',
+        availability: 'Unregistered',
+        vehicleTitle: `${parsed.vehicleType || 'Pedicab'} Unregistered Unit`
+      };
     }
   } catch (err) {
     console.warn('Database lookup notice:', err);
   }
 
   currentVerifiedRecord = record;
-  saveScanToHistory(record);
   renderVerificationDashboard(record);
 
   if (isFoundInDb) {
     if (/suspend/i.test(record.status) || /suspend/i.test(record.availability)) {
       showToast(`⛔ Verified Unit (${record.plateNo}) — DRIVER SUSPENDED`);
+    } else if (/deactivat/i.test(record.status)) {
+      showToast(`⛔ Verified Unit (${record.plateNo}) — DEACTIVATED PERMIT`);
     } else if (/expired/i.test(record.status)) {
       showToast(`⚠️ Verified Unit (${record.plateNo}) - EXPIRED PERMIT`);
     } else {
@@ -2754,15 +2806,17 @@ function renderVerificationDashboard(record) {
 
   const rawStatus = (record.status || (isLiveInDb ? 'Active' : 'Unregistered')).trim();
   const rawAvail = (record.availability || '').trim();
-  const isSuspended = isLiveInDb
-    ? (/suspend/i.test(rawStatus) || /suspend/i.test(rawAvail))
-    : (/suspend/i.test(rawStatus) || /suspend/i.test(rawAvail) || (record.raw && /suspend/i.test(record.raw)));
-  const isExpired = /expire/i.test(rawStatus) || /expire/i.test(rawAvail);
-  const isActiveRegistered = (isLiveInDb || (record.operator && record.operator !== "—" && record.driver && record.driver !== "—")) && !isSuspended && !isExpired && !/unregistered|inactive|revoked/i.test(rawStatus);
+  const isSuspended = isLiveInDb && (/suspend/i.test(rawStatus) || /suspend/i.test(rawAvail));
+  const isDeactivated = isLiveInDb && /deactivat/i.test(rawStatus);
+  const isExpired = isLiveInDb && (/expire/i.test(rawStatus) || /expire/i.test(rawAvail));
+  // Strictly require `isLiveInDb` — never treat QR payload strings as registered without a live DB row
+  const isActiveRegistered = isLiveInDb && !isSuspended && !isDeactivated && !isExpired && !/unregistered|inactive|revoked/i.test(rawStatus);
 
   if (titleEl) {
     if (isSuspended) {
       titleEl.textContent = `${vehicleType} Suspended Unit`;
+    } else if (isDeactivated) {
+      titleEl.textContent = `${vehicleType} Deactivated Unit`;
     } else if (isActiveRegistered) {
       titleEl.textContent = `${vehicleType} Verified Unit`;
     } else if (isLiveInDb) {
@@ -2776,6 +2830,8 @@ function renderVerificationDashboard(record) {
   if (pillTextEl) {
     if (isSuspended) {
       pillTextEl.textContent = 'SUSPENDED DRIVER';
+    } else if (isDeactivated) {
+      pillTextEl.textContent = 'DEACTIVATED PERMIT';
     } else if (isActiveRegistered) {
       pillTextEl.textContent = 'REGISTERED DRIVER';
     } else if (isExpired) {
@@ -2787,7 +2843,7 @@ function renderVerificationDashboard(record) {
 
   if (pillEl) {
     pillEl.classList.remove('registered', 'unregistered', 'expired', 'suspended');
-    if (isSuspended) {
+    if (isSuspended || isDeactivated) {
       pillEl.classList.add('suspended');
     } else if (isActiveRegistered) {
       pillEl.classList.add('registered');
@@ -2831,16 +2887,24 @@ function renderVerificationDashboard(record) {
 
   const heroCardEl = document.getElementById('driver-hero-card');
   if (heroCardEl) {
-    heroCardEl.classList.toggle('suspended', isSuspended);
+    heroCardEl.classList.toggle('suspended', isSuspended || isDeactivated);
   }
 
   const suspensionAlertEl = document.getElementById('verified-suspension-alert');
   if (suspensionAlertEl) {
-    if (isSuspended) {
+    if (isSuspended || isDeactivated) {
       suspensionAlertEl.classList.remove('hidden');
       const descEl = document.getElementById('verified-suspension-desc');
-      if (descEl && record.sanctionReason) {
-        descEl.textContent = `Administrative Suspension: ${record.sanctionReason}. Operating privileges revoked.`;
+      if (descEl) {
+        if (isDeactivated) {
+          descEl.textContent = record.sanctionReason
+            ? `Administrative Deactivation: ${record.sanctionReason}. Permit is deactivated.`
+            : 'This franchise permit has been deactivated by Tabaco City TRD. Not authorized to convey passengers.';
+        } else if (record.sanctionReason) {
+          descEl.textContent = `Administrative Suspension: ${record.sanctionReason}. Operating privileges revoked.`;
+        } else {
+          descEl.textContent = 'This driver has been placed under administrative suspension by Tabaco City TRD. Not authorized to convey passengers.';
+        }
       }
     } else {
       suspensionAlertEl.classList.add('hidden');
@@ -2853,24 +2917,24 @@ function renderVerificationDashboard(record) {
   }
 
   const opEl = document.getElementById('val-operator');
-  if (opEl) opEl.textContent = record.operator || '—';
+  if (opEl) opEl.textContent = isLiveInDb ? (record.operator || '—') : 'Unregistered';
 
   const drEl = document.getElementById('val-driver');
-  if (drEl) drEl.textContent = record.driver || '—';
+  if (drEl) drEl.textContent = isLiveInDb ? (record.driver || '—') : 'Not Registered in TRD Database';
 
   const idEl = document.getElementById('val-driver-id');
   if (idEl) {
-    idEl.textContent = record.driverId || (record.plateNo && record.plateNo !== '—' ? `TRD-${String(record.plateNo).replace(/^[A-Za-z]+-?/, '') || record.plateNo}` : 'TRD-0482');
+    idEl.textContent = isLiveInDb ? (record.driverId || '—') : '—';
   }
 
   const licenseRefEl = document.getElementById('val-license-ref');
   if (licenseRefEl) {
-    licenseRefEl.textContent = record.driverLicenseRef || record.licenseNo || (record.plateNo && record.plateNo !== '—' ? `TRD-DRV-${String(record.plateNo).replace(/^[A-Za-z]+-?/, '') || record.plateNo}` : 'TRD-DRV-0482');
+    licenseRefEl.textContent = isLiveInDb ? (record.driverLicenseRef || record.licenseNo || '—') : '—';
   }
 
   const roleEl = document.getElementById('val-driver-role');
   if (roleEl) {
-    roleEl.textContent = record.driverRole || 'Authorized Driver';
+    roleEl.textContent = isLiveInDb ? (record.driverRole || 'Authorized Driver') : 'Unregistered';
   }
 
   // Driver Photo rendering
@@ -2914,14 +2978,14 @@ function renderVerificationDashboard(record) {
   if (plEl) plEl.textContent = record.plateNo || '—';
 
   const rtEl = document.getElementById('val-route');
-  if (rtEl) rtEl.textContent = record.route || 'Tabaco City Route';
+  if (rtEl) rtEl.textContent = isLiveInDb ? (record.route || '—') : '—';
 
   const expEl = document.getElementById('val-expiry');
-  if (expEl) expEl.textContent = record.expiry || '2026-12-31';
+  if (expEl) expEl.textContent = isLiveInDb ? (record.expiry || '—') : '—';
 
   const tourEl = document.getElementById('val-tourist');
   if (tourEl) {
-    const isYes = String(record.touristGuide || 'Yes').trim().toLowerCase() === 'yes';
+    const isYes = isLiveInDb && String(record.touristGuide || 'No').trim().toLowerCase() === 'yes';
     if (isYes) {
       tourEl.className = 'trd-tourist-yes-badge';
       tourEl.innerHTML = `<span class="tourist-dot">●</span> Yes`;
@@ -3048,26 +3112,35 @@ function openDriverPhotoModal(record) {
 }
 
 /* ==========================================================================
-   VIEW STANDARD FARE PAGE (1:1 FIGMA MATCH)
+   VIEW STANDARD FARE PAGE (100% DATABASE DRIVEN FROM ADMIN FARE MATRIX)
    ========================================================================== */
-const pedicabFareData = [
-  { col1: 'Short Distance (Base)', regular: '20.00 php', student: '15.00 php', senior: '15.00 php' },
-  { col1: 'Longer Distance (Inter-Brgy)', regular: '25.00 php', student: '22.00 php', senior: '20.00 php' },
-  { col1: 'Special Trip (Pakyaw)', regular: '32.00 php', student: '30.00 php', senior: '28.00 php' },
-];
+let fareMatrixRenderSeq = 0;
 
-const tricycleFareData = [
-  { col1: 'Sua-Igot to BTC', regular: '20.00 php', student: '15.00 php', senior: '15.00 php' },
-  { col1: 'Sua-Igot to Tabaco', regular: '25.00 php', student: '22.00 php', senior: '20.00 php' },
-  { col1: 'Oras', regular: '32.00 php', student: '30.00 php', senior: '28.00 php' },
-];
+function formatMatrixItemsToRows(matrixItems, isPedicab) {
+  return matrixItems
+    .filter(item => item && item.id !== '__driver_photo__' && item.destination !== 'DRIVER_PHOTO')
+    .map(item => {
+      const rawReg = (item.regularFare ?? item.regular_fare ?? item.regular ?? '0').toString().replace(/[₱Php\s,]/gi, '');
+      const numReg = parseFloat(rawReg) || 0;
+      const defaultDiscount = numReg > 0 ? (numReg * 0.8).toFixed(2) : '0.00';
+      const rawStu = (item.studentFare ?? item.student_fare ?? item.discountedFare ?? item.student ?? defaultDiscount).toString().replace(/[₱Php\s,]/gi, '');
+      const rawSnr = (item.seniorPwdFare ?? item.senior_fare ?? item.discountedFare ?? item.senior ?? defaultDiscount).toString().replace(/[₱Php\s,]/gi, '');
+      const numStu = parseFloat(rawStu) || parseFloat(defaultDiscount);
+      const numSnr = parseFloat(rawSnr) || parseFloat(defaultDiscount);
+      return {
+        col1: item.destination || item.route || (isPedicab ? 'Local Zone' : 'Route'),
+        regular: `₱${numReg.toFixed(2)}`,
+        student: `₱${numStu.toFixed(2)}`,
+        senior: `₱${numSnr.toFixed(2)}`
+      };
+    });
+}
 
 export function updateFareMatrixButtonsUI() {
   const violationBtn = document.getElementById('btn-fare-violation');
   const buttonsRow = document.querySelector('.fare-buttons-row');
   const user = getCurrentUser();
   const loggedIn = isLoggedIn();
-  // Remove the violation button if logged in as Passenger; if not logged in (or logged in as Enforcer), do not remove it
   const isPassenger = loggedIn && (user?.role === 'Passenger' || (user?.role && user.role !== 'Traffic Enforcer'));
 
   if (violationBtn) {
@@ -3078,7 +3151,8 @@ export function updateFareMatrixButtonsUI() {
   }
 }
 
-function renderFareMatrixPage(vehicleTypeMode, searchQuery = '') {
+async function renderFareMatrixPage(vehicleTypeMode, searchQuery = '') {
+  const seq = ++fareMatrixRenderSeq;
   updateFareMatrixButtonsUI();
   const mode = vehicleTypeMode || currentVerifiedRecord?.vehicleType || 'Pedicab';
   const isPedicab = (mode || 'pedicab').toString().toLowerCase().includes('pedicab');
@@ -3108,51 +3182,39 @@ function renderFareMatrixPage(vehicleTypeMode, searchQuery = '') {
   }
 
   const tbody = document.getElementById('fare-table-body');
-  if (tbody) {
-    let rows = [];
+  if (!tbody) return;
 
-    // 1. Check if the verified record has a custom fare matrix from Supabase DB
-    if (currentVerifiedRecord?.fareMatrix && Array.isArray(currentVerifiedRecord.fareMatrix) && currentVerifiedRecord.fareMatrix.length > 0) {
-      rows = currentVerifiedRecord.fareMatrix
-        .filter(item => item && item.id !== '__driver_photo__' && item.destination !== 'DRIVER_PHOTO')
-        .map(item => {
-          const rawReg = (item.regularFare ?? item.regular_fare ?? item.regular ?? (isPedicab ? '15.00' : '20.00')).toString().replace(/[₱Php\s,]/gi, '');
-          const numReg = parseFloat(rawReg) || (isPedicab ? 15 : 20);
-          const defaultDiscount = (numReg * 0.8).toFixed(2);
-          const rawStu = (item.studentFare ?? item.student_fare ?? item.discountedFare ?? item.student ?? defaultDiscount).toString().replace(/[₱Php\s,]/gi, '');
-          const rawSnr = (item.seniorPwdFare ?? item.senior_fare ?? item.discountedFare ?? item.senior ?? defaultDiscount).toString().replace(/[₱Php\s,]/gi, '');
-          const numStu = parseFloat(rawStu) || parseFloat(defaultDiscount);
-          const numSnr = parseFloat(rawSnr) || parseFloat(defaultDiscount);
-          return {
-            col1: item.destination || item.route || 'Route',
-            regular: `₱${numReg.toFixed(2)}`,
-            student: `₱${numStu.toFixed(2)}`,
-            senior: `₱${numSnr.toFixed(2)}`
-          };
-        });
-    } else {
-      // 2. Default standard ordinance table
-      rows = isPedicab ? pedicabFareData : tricycleFareData;
-    }
+  let rows = [];
 
-    // Apply search filter if query is typed
-    const q = (searchQuery || '').trim().toLowerCase();
-    if (q) {
-      rows = rows.filter(r => (r.col1 || '').toLowerCase().includes(q));
+  // 1. Use live fare_matrix from the verified database record if present
+  if (currentVerifiedRecord?.fromDatabase && Array.isArray(currentVerifiedRecord.fareMatrix) && currentVerifiedRecord.fareMatrix.length > 0) {
+    rows = formatMatrixItemsToRows(currentVerifiedRecord.fareMatrix, isPedicab);
+  } else {
+    // 2. Otherwise retrieve the latest Admin-configured fare matrix directly from Supabase
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:18px; color:#64748b;">Loading official fare matrix from database...</td></tr>`;
+    const dbFare = await fetchCategoryFareMatrixFromDb(isPedicab ? 'Pedicab' : 'Tricycle');
+    if (seq !== fareMatrixRenderSeq) return;
+    if (Array.isArray(dbFare.fareMatrix) && dbFare.fareMatrix.length > 0) {
+      rows = formatMatrixItemsToRows(dbFare.fareMatrix, isPedicab);
     }
+  }
 
-    if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:18px; color:#64748b;">No matching routes found</td></tr>`;
-    } else {
-      tbody.innerHTML = rows.map(row => `
-        <tr>
-          <td><strong>${row.col1}</strong></td>
-          <td>${row.regular}</td>
-          <td>${row.student}</td>
-          <td>${row.senior}</td>
-        </tr>
-      `).join('');
-    }
+  const q = (searchQuery || '').trim().toLowerCase();
+  if (q) {
+    rows = rows.filter(r => (r.col1 || '').toLowerCase().includes(q));
+  }
+
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:18px; color:#64748b;">${q ? 'No matching routes found' : 'No fare matrix configured in TRD Database yet'}</td></tr>`;
+  } else {
+    tbody.innerHTML = rows.map(row => `
+      <tr>
+        <td><strong>${row.col1}</strong></td>
+        <td>${row.regular}</td>
+        <td>${row.student}</td>
+        <td>${row.senior}</td>
+      </tr>
+    `).join('');
   }
 }
 
@@ -3467,8 +3529,8 @@ function openReportModalForCurrentUser(reportCategory = 'passenger', defaultType
 
   if (bannerTypeBadge) bannerTypeBadge.textContent = currentVerifiedRecord?.vehicleType || 'Pedicab';
   if (bannerPlate) bannerPlate.textContent = `Plate: ${currentVerifiedRecord?.plateNo || '—'}`;
-  if (bannerDriver) bannerDriver.textContent = `Driver: ${currentVerifiedRecord?.driver || 'Official Driver'}`;
-  if (bannerStatus) bannerStatus.textContent = currentVerifiedRecord?.status === 'Active' ? '✓ Verified Unit' : '✓ Scanned Unit';
+  if (bannerDriver) bannerDriver.textContent = `Driver: ${currentVerifiedRecord?.fromDatabase ? (currentVerifiedRecord?.driver || '—') : 'Unregistered Unit'}`;
+  if (bannerStatus) bannerStatus.textContent = currentVerifiedRecord?.fromDatabase ? `✓ ${currentVerifiedRecord?.status || 'Verified'} Unit` : '⚠️ Unregistered Unit';
 
   // Customize file attachment labels according to user role
   const attachLabel = document.getElementById('report-attachment-label-text');
@@ -3660,6 +3722,11 @@ function setupModals() {
       violationTitles = document.getElementById('report-type')?.value || 'Over speeding';
     }
 
+    if (!currentVerifiedRecord?.plateNo || currentVerifiedRecord.plateNo === '—') {
+      showToast('⚠️ Please scan a valid vehicle QR code first.');
+      return;
+    }
+
     const isPedicab = (currentVerifiedRecord?.vehicleType || '').toLowerCase().includes('ped');
     const actualFare = parseFloat(document.getElementById('report-actual-fare')?.value) || null;
     const enforcerBadge = document.getElementById('report-enforcer-id')?.value || '';
@@ -3668,15 +3735,18 @@ function setupModals() {
 
     const payload = {
       report_type: violationTitles,
-      plate_no: currentVerifiedRecord?.plateNo || '—',
-      driver_name: currentVerifiedRecord?.driver || 'Official Driver',
-      operator_name: currentVerifiedRecord?.operator || 'Registered Operator',
-      vehicle_type: currentVerifiedRecord?.vehicleType || (isPedicab ? 'Pedicab' : 'Tricycle'),
+      plate_no: currentVerifiedRecord.plateNo,
+      driver_id: currentVerifiedRecord.driverId || '',
+      driver_name: currentVerifiedRecord.fromDatabase ? (currentVerifiedRecord.driver || '') : '',
+      operator_name: currentVerifiedRecord.fromDatabase ? (currentVerifiedRecord.operator || '') : '',
+      vehicle_type: currentVerifiedRecord.vehicleType || (isPedicab ? 'Pedicab' : 'Tricycle'),
       reporter_name: user?.full_name || user?.username || (isEnforcer ? 'TRD Enforcer' : 'Passenger'),
       reporter_username: user?.username || '',
+      contact_number: user?.contact_number || null,
+      email: user?.email || null,
       reporter_role: roleName,
       fare_charged: actualFare,
-      enforcer_badge: enforcerBadge || (isEnforcer ? (user?.username ? `TRD-ENF-${user.username}` : 'TRD-ENF-001') : ''),
+      enforcer_badge: enforcerBadge || (isEnforcer ? (user?.username || '') : ''),
       citation_no: citationNo,
       description: remarks ? `${remarks} | ${isEnforcer ? 'Cited Violations' : 'Reported Issue'}: ${violationTitles}` : `${isEnforcer ? 'Cited Violations' : 'Reported Issue'}: ${violationTitles}`,
       attachment: currentReportAttachment
@@ -3698,10 +3768,12 @@ function setupModals() {
         </span>`;
     }
 
+    let submitResult = null;
     try {
-      await submitViolationReport(payload);
+      submitResult = await submitViolationReport(payload);
     } catch (err) {
-      console.warn('Submit report background note:', err);
+      console.warn('Submit report error:', err);
+      submitResult = { success: false, error: err?.message || 'Network error while saving to database.' };
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -3709,6 +3781,11 @@ function setupModals() {
         submitBtn.style.cursor = '';
         submitBtn.innerHTML = origBtnHtml;
       }
+    }
+
+    if (!submitResult?.success) {
+      showToast(`❌ ${submitResult?.error || 'Could not save submission to database.'}`);
+      return;
     }
 
     // Success dialog setup

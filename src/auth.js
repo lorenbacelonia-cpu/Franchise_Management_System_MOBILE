@@ -1184,3 +1184,56 @@ export function getCurrentUser() {
 export function isLoggedIn() {
   return getCurrentUser() !== null;
 }
+
+/**
+ * Re-verify the currently logged-in user session directly against the Supabase database.
+ * Ensures Admin restrictions, deletions, or profile updates take effect immediately on Mobile.
+ */
+export async function verifyActiveSessionInDb() {
+  const current = getCurrentUser();
+  if (!current || !current.username) return { valid: false };
+
+  const isEnforcer = current.role === 'Traffic Enforcer';
+  const tables = isEnforcer ? ENFORCER_TABLES : PASSENGER_TABLES;
+
+  for (const table of tables) {
+    try {
+      const { data, error } = await supabase
+        .from(table)
+        .select('*')
+        .ilike('username', current.username.trim())
+        .limit(1);
+
+      if (!error && Array.isArray(data)) {
+        if (data.length === 0) {
+          continue;
+        }
+        const u = data[0];
+        const isRestricted =
+          (u.status && (u.status.toLowerCase() === 'restricted' || u.status.toLowerCase() === 'inactive')) ||
+          (u.fullname && /\[RESTRICTED\]/i.test(u.fullname));
+
+        if (isRestricted) {
+          logoutUser();
+          return {
+            valid: false,
+            restricted: true,
+            reason: `Your ${current.role} account has been restricted by TRD Administration.`
+          };
+        }
+
+        const refreshedUser = buildSessionUser(u, current.role);
+        persistSession(refreshedUser);
+        return { valid: true, user: refreshedUser };
+      }
+    } catch { }
+  }
+
+  // Account was deleted from database by Admin
+  logoutUser();
+  return {
+    valid: false,
+    deleted: true,
+    reason: `Your ${current.role} account is no longer registered in the TRD database.`
+  };
+}
