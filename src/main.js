@@ -3727,6 +3727,11 @@ function setupModals() {
       return;
     }
 
+    if (!isEnforcer && !currentVerifiedRecord.fromDatabase) {
+      showToast('⚠️ Cannot submit report: This vehicle is not registered in the TRD database.');
+      return;
+    }
+
     const isPedicab = (currentVerifiedRecord?.vehicleType || '').toLowerCase().includes('ped');
     const actualFare = parseFloat(document.getElementById('report-actual-fare')?.value) || null;
     const enforcerBadge = document.getElementById('report-enforcer-id')?.value || '';
