@@ -11,8 +11,7 @@ import {
   markAllNotificationsRead,
   subscribeToRealtimeStatusUpdates,
   deleteReportRecord,
-  purgeLegacyLocalCaches,
-  submitComplaintReply
+  purgeLegacyLocalCaches
 } from './db.js';
 import {
   loginUser,
@@ -4077,23 +4076,6 @@ function renderNotificationsList() {
     const hasAdminResponse = Boolean(item.adminResponse && item.adminResponse.trim().length > 0);
     const adminResponseText = hasAdminResponse ? item.adminResponse.trim() : null;
     const formattedAdminDate = item.adminUpdatedAt ? new Date(item.adminUpdatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
-    const requiresAttachment = hasAdminResponse && /attach|photo|picture|image|proof|evidence|document|receipt|id\b|upload|send\s+(a|the)\s+(file|photo|pic|doc)|submit/i.test(adminResponseText);
-    const suggestedReplies = requiresAttachment
-      ? [
-          'Here is the requested attachment.',
-          'I have uploaded the proof/document.',
-          'Thank you for the update.',
-          'Can you clarify what else is needed?'
-        ]
-      : [
-          'Thank you for the update.',
-          'Noted, thank you!',
-          'I have additional details to share.',
-          'Please let me know the next steps.'
-        ];
-    const userReplies = Array.isArray(item.adminReplies)
-      ? item.adminReplies.filter(r => r.sender !== 'admin' && !(r.sender_name && r.sender_name.toLowerCase().includes('admin')))
-      : [];
 
     return `
       <div class="notif-item-card ${cardStatusClass} ${isUnread ? 'is-unread' : ''}" data-id="${item.id}">
@@ -4148,51 +4130,6 @@ function renderNotificationsList() {
             </div>
             <div class="notif-admin-box-message">${adminResponseText}</div>
             ${formattedAdminDate ? `<div class="notif-admin-box-date">Decision timestamp: ${formattedAdminDate}</div>` : ''}
-
-            ${userReplies.length > 0 ? `
-              <div class="notif-user-replies-list">
-                ${userReplies.map(rep => `
-                  <div class="notif-user-reply-item">
-                    <div class="notif-user-reply-meta">
-                      <strong>You</strong>
-                      <span>${rep.created_at ? new Date(rep.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Just now'}</span>
-                    </div>
-                    <div class="notif-user-reply-text">${rep.message || ''}</div>
-                    ${rep.attachment_url ? `
-                      <a href="${rep.attachment_url}" target="_blank" rel="noopener noreferrer" class="notif-reply-attachment-link">
-                        📎 View Attached File
-                      </a>
-                    ` : ''}
-                  </div>
-                `).join('')}
-              </div>
-            ` : ''}
-
-            ${item.recordId ? `
-              <div class="notif-reply-composer" data-record-id="${item.recordId}">
-                <div class="notif-reply-suggestions-label">
-                  <span>Suggested Replies</span>
-                  ${requiresAttachment ? `<span class="notif-attach-required-pill">📎 Attachment Requested</span>` : ''}
-                </div>
-                <div class="notif-reply-suggestions">
-                  ${suggestedReplies.map(sug => `
-                    <button type="button" class="notif-suggestion-chip" data-suggestion="${sug.replace(/"/g, '&quot;')}">${sug}</button>
-                  `).join('')}
-                </div>
-                <div class="notif-reply-input-row">
-                  <input type="text" class="notif-reply-input" placeholder="Write a reply to TRD Admin..." />
-                  <input type="file" class="notif-reply-file-input" accept="image/*,.pdf" style="display:none" />
-                  <button type="button" class="btn-notif-attach ${requiresAttachment ? 'is-highlighted' : ''}" title="Attach photo or document">
-                    📎
-                  </button>
-                  <button type="button" class="btn-notif-send-reply">Send</button>
-                </div>
-                <div class="notif-reply-file-preview" style="display:none">
-                  <span class="notif-reply-file-name"></span>
-                  <button type="button" class="btn-notif-remove-file" title="Remove attachment">✕</button>
-                </div>
-              </div>
-            ` : ''}
           </div>
         ` : `
           <div class="notif-admin-box status-warning">
@@ -4242,7 +4179,7 @@ function renderNotificationsList() {
   // Add click to mark as read on individual card
   container.querySelectorAll('.notif-item-card').forEach(card => {
     card.addEventListener('click', (e) => {
-      if (e.target.closest('.btn-delete-notif') || e.target.closest('.notif-reply-composer')) return;
+      if (e.target.closest('.btn-delete-notif')) return;
       const id = card.getAttribute('data-id');
       if (id) {
         markNotificationAsRead(id);
@@ -4253,100 +4190,6 @@ function renderNotificationsList() {
         updateNotificationBadges(unreadCount);
       }
     });
-  });
-
-  // Attach Reply Composer Listeners (Suggestion Chips, Attachment, Send)
-  container.querySelectorAll('.notif-reply-composer').forEach(composer => {
-    const recordId = composer.getAttribute('data-record-id');
-    const inputEl = composer.querySelector('.notif-reply-input');
-    const fileInput = composer.querySelector('.notif-reply-file-input');
-    const btnAttach = composer.querySelector('.btn-notif-attach');
-    const btnSend = composer.querySelector('.btn-notif-send-reply');
-    const filePreview = composer.querySelector('.notif-reply-file-preview');
-    const fileNameEl = composer.querySelector('.notif-reply-file-name');
-    const btnRemoveFile = composer.querySelector('.btn-notif-remove-file');
-
-    let selectedDataUrl = null;
-    let selectedFileName = null;
-
-    composer.querySelectorAll('.notif-suggestion-chip').forEach(chip => {
-      chip.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const sug = chip.getAttribute('data-suggestion') || chip.textContent.trim();
-        if (inputEl) {
-          inputEl.value = sug;
-          inputEl.focus();
-        }
-      });
-    });
-
-    if (btnAttach && fileInput) {
-      btnAttach.addEventListener('click', (e) => {
-        e.stopPropagation();
-        fileInput.click();
-      });
-
-      fileInput.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          selectedDataUrl = reader.result;
-          selectedFileName = file.name;
-          if (fileNameEl) fileNameEl.textContent = `📎 ${file.name}`;
-          if (filePreview) filePreview.style.display = 'flex';
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-
-    if (btnRemoveFile) {
-      btnRemoveFile.addEventListener('click', (e) => {
-        e.stopPropagation();
-        selectedDataUrl = null;
-        selectedFileName = null;
-        if (fileInput) fileInput.value = '';
-        if (filePreview) filePreview.style.display = 'none';
-      });
-    }
-
-    if (btnSend) {
-      btnSend.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const message = inputEl ? inputEl.value.trim() : '';
-        if (!message && !selectedDataUrl) {
-          showToast('Please enter a reply or attach a file.');
-          return;
-        }
-        btnSend.disabled = true;
-        btnSend.textContent = 'Sending...';
-        try {
-          const user = getCurrentUser();
-          const res = await submitComplaintReply({
-            complaintId: recordId,
-            message,
-            attachmentDataUrl: selectedDataUrl,
-            attachmentFilename: selectedFileName,
-            currentUser: user
-          });
-          if (res.success) {
-            showToast('Reply sent to TRD Admin.');
-            if (typeof loadNotifications === 'function') {
-              await loadNotifications();
-            }
-          } else {
-            showToast(res.error || 'Failed to send reply.');
-            btnSend.disabled = false;
-            btnSend.textContent = 'Send';
-          }
-        } catch (err) {
-          console.error('Reply error:', err);
-          showToast('Failed to send reply.');
-          btnSend.disabled = false;
-          btnSend.textContent = 'Send';
-        }
-      });
-    }
   });
 
   // Attach Delete Button Listeners (Two-way Supabase deletion)
